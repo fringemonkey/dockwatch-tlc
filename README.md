@@ -1,0 +1,39 @@
+# Dockwatch / TLC Save Manager
+Windows x64 · 0.1.0 beta 4 · Unofficial community utility for The Last Caretaker
+
+[Download Beta 4 for Windows x64](https://github.com/fringemonkey/dockwatch-tlc/releases/download/v0.1.0-beta.4/Dockwatch-TLC-0.1.0-beta4-win64.zip) | [Report a bug](https://github.com/fringemonkey/dockwatch-tlc/issues/new)
+
+Dockwatch backs up your local saves after you close the game. You can name milestones, verify backups and recover a copy without overwriting your current game.
+
+## Before testing
+Stop using Beta 1. Its reader can block save replacement on Windows. Beta 4 waits until TLC closes for automatic backups, manual backups and milestones. Leave the manager running after the game exits. No snapshots are taken during play, so overwrites within a session may be missed. Detection uses standard Voyage and The Last Caretaker process names. Unknown executables, starting TLC mid-copy or another writer such as Steam Cloud can still race a read. Wait for copying and sync to finish before launching. Tested on disposable saves.
+
+## First run
+1. Extract the ZIP. Run Dockwatch-TLC.exe as your regular Windows user. This beta is unsigned. SmartScreen or antivirus software may flag this single-file executable. Check its origin and checksum before use. Leave protections enabled. No installation, administrator rights, Python, account or network connection required.
+2. Confirm the Voyage SaveGames folder in Settings. The default is your Windows user folder followed by AppData\Local\Voyage\Saved\SaveGames. Browse if yours lives elsewhere. The manager also checks the adjacent SaveGameBackups folder if present.
+3. Pick a local destination outside the game folders. Dockwatch creates a Dockwatch Backups folder there. Use a dedicated folder per Windows user. Keep an independent copy on another drive.
+4. Close TLC and wait for Steam sync to finish. Click Back up now and then Verify snapshot. Check the profile path and slot timestamps. New milestone takes a named snapshot of the current saves.
+5. Use Hide to tray while playing. Click the shield or choose Open Dockwatch from its menu. Exit or closing the window stops checks. Launch the app yourself each session.
+
+The first automatic snapshot needs two stable checks. Automatic polling runs about every 20 seconds. Fast overwrites can be missed. All profiles and account files in SaveGames are included, so treat archives as private. Unchanged files share storage. The default 20 GiB cap covers shared file data, excluding metadata and recovery copies. At the cap, unique new data pauses until you raise the limit or switch folders. A separate reserve keeps 5 GiB free. No automatic deletion. Keep the entire archive together. Changing locations leaves earlier archives in place. Browse to their parent folder to reopen them.
+
+## Incomplete backups
+An incomplete snapshot lists skipped files. Check the warnings and make a fresh backup after resolving them. A missing or unreadable snapshot record is skipped. Preserve the archive for investigation. When matching live data is available, the manager moves damaged objects to Quarantine and replaces them with verified copies. Quarantine and temporary working space are outside the data limit. The game rotation folder is backed up separately, including on manual captures. An empty rotation folder is normal.
+
+## Recovery
+Verify snapshot checks the stored bytes against SHA-256 hashes. It cannot tell if the game itself wrote a playable save. Stage snapshot opens a fresh, verified copy under Recovery. Stage selected slot copies just one world. Game rotations and individual slots can be incomplete. Snapshot dates are capture times. Check file timestamps and the Steam profile before using any copy.
+
+The app never installs a save. For manual recovery, first close the game, independently copy the current save folder, and check Steam Cloud sync. Inspect the staged folder and match the correct account and slot. Do not blindly replace an account or a folder with a single file or a rotation. When in doubt, stop and keep both copies.
+
+## Feedback and license
+Send feedback through [GitHub Issues](https://github.com/fringemonkey/dockwatch-tlc/issues). The manager is MIT licensed. Bundled dependencies retain their own licenses.
+Test with disposable saves first. Report the app version, Windows version, steps and exact error text. Redact usernames and Steam IDs. Do not post save archives. Settings live in %LOCALAPPDATA%\DockwatchTLC\settings.json. There is no telemetry.
+
+## Building from source
+Use Python 3.12 x64 with Tk on Windows. Run these commands from this repository.
+
+    python -m venv .venv
+    .venv\Scripts\python -m pip install -r requirements.txt
+    .venv\Scripts\python build_beta.py
+
+The build runs the unit tests and the packaged --self-test on temporary saves. Output goes to dist. The tray uses pystray 0.19.5 from https://github.com/moses-palmer/pystray. Tcl terms are from https://github.com/tcltk/tcl/blob/core-8-6-branch/license.terms. See licenses in the ZIP.

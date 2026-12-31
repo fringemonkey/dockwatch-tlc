@@ -1,0 +1,753 @@
+"""Windows desktop client. All archive I/O is serialized on one worker."""
+
+import ctypes
+import json
+import os
+import queue
+import sys
+import tempfile
+import threading
+import time
+import tkinter as tk
+from datetime import datetime
+from pathlib import Path
+from tkinter import ttk, messagebox, filedialog, simpledialog
+
+from PIL import Image, ImageDraw
+import pystray
+from safekeep import (
+    GameActive,
+    require_idle,
+    Archive,
+    HERE,
+    LIVE,
+    INTERVAL,
+    Problem,
+    atomic_json,
+    entry_id,
+    slot,
+)
+
+CONFIG = HERE / "settings.json"
+TITLE = "Dockwatch  /  TLC Save Manager"
+NAVY, TEAL, INK = "#102937", "#007568", "#173746"
+
+
+def logo():
+    im = Image.new("RGBA", (128, 128))
+    d = ImageDraw.Draw(im)
+    d.rounded_rectangle((1, 1, 126, 126), 28, fill=NAVY)
+    d.polygon(
+        [
+            (26, 36),
+            (64, 19),
+            (102, 36),
+            (102, 70),
+            (90, 91),
+            (64, 110),
+            (38, 91),
+            (26, 70),
+        ],
+        fill="#59e1bb",
+    )
+    d.line([(41, 61), (57, 77), (87, 44)], fill=NAVY, width=10)
+    return im
+
+
+def archives(settings):
+    src, root = (Path(settings[k]) for k in ("source", "archive"))
+    if not all(p.is_absolute() and p.drive.endswith(":") for p in (src, root)):
+        raise Problem("Choose absolute local drive paths.")
+    rotation = src.parent / "SaveGameBackups"
+    if src.name.lower() != "savegames" or root.name != "Dockwatch Backups":
+        raise Problem("Choose the game's SaveGames folder and a backup location.")
+    for folder in (src, rotation, LIVE, LIVE.parent / "SaveGameBackups", HERE):
+        x, y = folder.resolve(), root.resolve()
+        if x.is_relative_to(y) or y.is_relative_to(x):
+            raise Problem(
+                "Use a separate backup location outside the game and settings."
+            )
+    if not str(settings["limit"]).isascii() or not str(settings["limit"]).isdigit():
+        raise Problem("Enter a whole number of GiB, or 0 for unlimited.")
+    pair = Archive(src, root), Archive(rotation, root, history=True)
+    for a in pair:
+        a.limit = int(settings["limit"]) * 1024**3
+        if a.limit < 0:
+            raise Problem("Choose a nonnegative archive limit.")
+    return pair
+
+
+def stamp(t):
+    return datetime.fromtimestamp(t / 1e9).strftime("%Y-%m-%d  %H:%M:%S")
+
+
+class Manager:
+    def __init__(self, window, smoke=False):
+        self.w = window
+        self.jobs = queue.Queue()
+        self.busy = False
+        self.paused = False
+        self.pair = None
+        self.due = 0
+        self.tray = None
+        self.tray_ready = threading.Event()
+        self.rows = {}
+        self.bad_records = []
+        self.config = None
+        self.current = None
+        self.next_refresh = 0
+        self.last_alert = None
+        w = window
+        w.title(TITLE + "    •    0.1.0 Beta 4")
+        w.geometry("1020x650")
+        w.minsize(850, 550)
+        w.configure(bg="#eff4f5")
+        w.option_add("*Font", "{Segoe UI} 10")
+        st = ttk.Style()
+        st.theme_use("clam")
+        st.configure("TButton", padding=(11, 7), background="white", foreground=INK)
+        st.configure("Go.TButton", background=TEAL, foreground="white")
+        st.map("Go.TButton", background=[("active", "#005a52")])
+        st.configure("Treeview", rowheight=30, foreground=INK, borderwidth=0)
+        st.configure(
+            "Treeview.Heading", padding=6, background="#dce9ea", foreground=INK
+        )
+        st.map("Treeview", background=[("selected", TEAL)])
+        top = tk.Frame(w, bg=NAVY, padx=20, pady=14)
+        top.pack(fill="x")
+        tk.Label(
+            top, text="Dockwatch", font=("Segoe UI", 20, "bold"), fg="white", bg=NAVY
+        ).pack(side="left")
+        tk.Label(
+            top, text="  /  TLC SAVE MANAGER     BETA 4", fg="#86e4cf", bg=NAVY
+        ).pack(side="left")
+        for name, fn in [
+            ("Exit", self.quit),
+            ("Hide to tray", self.hide),
+            ("Settings", self.settings),
+        ]:
+            ttk.Button(top, text=name, command=fn).pack(side="right", padx=3)
+        self.state = tk.StringVar(value="Choose Settings to begin.")
+        self.notice = tk.Label(
+            w,
+            textvariable=self.state,
+            anchor="w",
+            justify="left",
+            wraplength=810,
+            padx=20,
+            pady=9,
+            bg="#d7f2e8",
+            fg="#12493f",
+        )
+        self.notice.pack(fill="x")
+        bar = tk.Frame(w, bg=w["bg"])
+        bar.pack(fill="x", padx=16, pady=12)
+        self.controls = []
+        for name, fn in [
+            ("Back up now", self.backup),
+            ("New milestone", self.milestone),
+            ("Pause", self.pause),
+            ("Open archive", self.open_archive),
+        ]:
+            b = ttk.Button(
+                bar,
+                text=name,
+                command=fn,
+                style="Go.TButton" if not self.controls else "TButton",
+            )
+            b.pack(side="left", padx=3)
+            self.controls.append(b)
+        self.usage = tk.StringVar()
+        tk.Label(bar, textvariable=self.usage, bg=w["bg"], fg=INK).pack(side="right")
+        self.message = tk.StringVar(value="Select a snapshot to inspect its files.")
+        bottom = tk.Frame(w, bg=w["bg"])
+        bottom.pack(side="bottom", fill="x", padx=18, pady=12)
+        tk.Label(
+            bottom,
+            textvariable=self.message,
+            wraplength=790,
+            anchor="w",
+            justify="left",
+            bg=w["bg"],
+            fg=INK,
+        ).pack(fill="x", pady=6)
+        for name, fn in [
+            ("Verify snapshot", self.verify),
+            ("Stage snapshot", self.stage),
+            ("Stage selected slot", lambda: self.stage(True)),
+        ]:
+            b = ttk.Button(bottom, text=name, command=fn)
+            b.pack(side="left", padx=(0, 7))
+            self.controls.append(b)
+        tk.Label(
+            bottom,
+            text="Recovery copies only • Live saves stay untouched",
+            bg=w["bg"],
+            fg=TEAL,
+        ).pack(side="right")
+        panes = tk.PanedWindow(w, orient="horizontal", sashwidth=7, bg=w["bg"], bd=0)
+        panes.pack(fill="both", expand=True, padx=18)
+        self.history = self.table(
+            panes, "SNAPSHOTS", [("Captured", 148), ("Milestone / source", 178)]
+        )
+        self.files = self.table(
+            panes,
+            "FILES IN SNAPSHOT",
+            [("Slot", 82), ("Modified", 144), ("MiB", 60), ("Profile / file", 228)],
+        )
+        self.history.bind("<<TreeviewSelect>>", self.details)
+        w.protocol("WM_DELETE_WINDOW", self.quit)
+        self.enable(False)
+        if not smoke:
+            self.start_tray()
+            if CONFIG.exists():
+                try:
+                    self.config = json.loads(CONFIG.read_text(encoding="utf8"))
+                    self.activate(self.config)
+                except Exception as e:
+                    self.status(str(e), True)
+            else:
+                w.after(200, self.settings)
+            w.after(150, self.tick)
+
+    def enable(self, enabled):
+        for b in self.controls:
+            b.state(["!disabled" if enabled else "disabled"])
+
+    def table(self, parent, title, cols):
+        frame = tk.Frame(parent, bg="white")
+        parent.add(frame, minsize=250, stretch="always")
+        tk.Label(
+            frame,
+            text=title,
+            bg="white",
+            fg=INK,
+            anchor="w",
+            padx=10,
+            pady=8,
+            font=("Segoe UI", 9, "bold"),
+        ).pack(fill="x")
+        tree = ttk.Treeview(
+            frame, show="headings", columns=[c for c, _ in cols], selectmode="browse"
+        )
+        for c, size in cols:
+            tree.heading(c, text=c, anchor="w")
+            tree.column(c, width=size, minwidth=45)
+        for axis, side, fill in [("x", "bottom", "x"), ("y", "right", "y")]:
+            scroll = ttk.Scrollbar(
+                frame,
+                orient="horizontal" if axis == "x" else "vertical",
+                command=getattr(tree, axis + "view"),
+            )
+            scroll.pack(side=side, fill=fill)
+            tree.configure(**{axis + "scrollcommand": scroll.set})
+        tree.pack(expand=True, fill="both")
+        return tree
+
+    def status(self, text, error=False):
+        self.state.set(text)
+        self.notice.configure(bg="#ffe3d4" if error else "#d7f2e8")
+
+    def start_tray(self):
+        def launch(icon, item):
+            self.jobs.put(self.show)
+
+        self.tray = pystray.Icon(
+            "DockwatchTLC",
+            logo(),
+            TITLE,
+            pystray.Menu(
+                pystray.MenuItem("Open Dockwatch", launch, default=True),
+                pystray.MenuItem("Exit", lambda icon, item: self.jobs.put(self.quit)),
+            ),
+        )
+
+        def setup(icon):
+            icon.visible = True
+            self.tray_ready.set()
+
+        threading.Thread(target=self.tray.run, args=(setup,), daemon=True).start()
+
+    def wait_for_tray(self, timeout=30):
+        # Explorer may still be initializing during the first Windows login.
+        if not self.tray_ready.wait(timeout):
+            raise TimeoutError(f"Tray icon was not ready after {timeout} seconds")
+
+    def show(self):
+        self.w.deiconify()
+        self.w.lift()
+
+    def hide(self):
+        if self.tray_ready.is_set():
+            self.w.withdraw()
+        else:
+            self.w.iconify()
+
+    def quit(self):
+        if self.busy:
+            self.message.set("Wait for the current operation to finish before exiting.")
+            self.show()
+            return
+        if self.tray and self.tray_ready.is_set():
+            self.tray.stop()
+        self.closing = True
+        self.w.destroy()
+
+    def settings(self):
+        if self.busy:
+            return
+        self.editing = True
+        self.status("Automatic checks suspended while this dialog is open.", True)
+        t = tk.Toplevel(self.w)
+        t.title("Backup settings")
+        t.transient(self.w)
+        t.resizable(False, False)
+        t.grab_set()
+        initial = (
+            self.config
+            if isinstance(self.config, dict)
+            and all(k in self.config for k in ("source", "archive", "limit"))
+            else dict(
+                source=str(LIVE),
+                archive=str(Path.home() / "Dockwatch Backups"),
+                limit=20,
+            )
+        )
+        values = {}
+        for i, (key, label) in enumerate(
+            [
+                ("source", "Voyage SaveGames folder"),
+                ("archive", "Backup folder • choose its parent to change it"),
+                ("limit", "Archive data limit in GiB • 0 for unlimited"),
+            ]
+        ):
+            v = values[key] = tk.StringVar(value=initial[key])
+            tk.Label(t, text=label).grid(
+                row=i * 2, column=0, sticky="w", padx=16, pady=(12, 2)
+            )
+            ttk.Entry(
+                t,
+                textvariable=v,
+                width=64,
+                state="readonly" if key == "archive" else "normal",
+            ).grid(row=i * 2 + 1, column=0, padx=16)
+            if key != "limit":
+
+                def browse(k=key):
+                    path = filedialog.askdirectory(parent=t, mustexist=True)
+                    if path:
+                        values[k].set(
+                            str(
+                                Path(path) / "Dockwatch Backups"
+                                if k == "archive"
+                                else Path(path)
+                            )
+                        )
+
+                ttk.Button(t, text="Browse", command=browse).grid(
+                    row=i * 2 + 1, column=1, padx=(0, 16)
+                )
+        tk.Label(
+            t,
+            justify="left",
+            text="Backups wait for TLC to close. Checks every 20 seconds. Includes game rotations.\nAt the limit backups pause. No pruning. Changing location leaves old archives in place.",
+        ).grid(row=6, columnspan=2, padx=16, pady=14)
+
+        def save():
+            try:
+                cfg = {k: v.get().strip() for k, v in values.items()}
+                a, _ = archives(cfg)
+                if not a.live.is_dir() and not a.snapshots.is_dir():
+                    raise Problem(
+                        "Select the existing SaveGames folder or an existing archive."
+                    )
+                a.root.mkdir(parents=True, exist_ok=True)
+                atomic_json(CONFIG, cfg)
+                self.activate(cfg)
+                t.destroy()
+            except Exception as e:
+                messagebox.showerror(TITLE, str(e), parent=t)
+
+        ttk.Button(t, text="Save settings", command=save, style="Go.TButton").grid(
+            row=7, columnspan=2, pady=(0, 16)
+        )
+        self.w.wait_window(t)
+        self.editing = False
+        self.due = 0
+        if self.paused:
+            self.status("Automatic checks paused", True)
+        elif not self.pair:
+            self.status("Choose Settings to begin.", True)
+
+    def activate(self, cfg):
+        self.pair = archives(cfg)
+        self.config = cfg
+        self.rows.clear()
+        self.history.delete(*self.history.get_children())
+        self.files.delete(*self.files.get_children())
+        self.current = None
+        self.paused = False
+        self.enable(True)
+        self.controls[2].configure(text="Pause")
+        self.due = 0
+        self.message.set(cfg["archive"])
+        self.status("Checking game status...")
+
+    def pause(self):
+        self.paused = not self.paused
+        self.controls[2].configure(text="Resume" if self.paused else "Pause")
+        self.due = 0
+        self.status("Automatic checks paused" if self.paused else "Resuming…")
+
+    def tick(self):
+        while not self.jobs.empty():
+            self.jobs.get()()
+            if getattr(self, "closing", False):
+                return
+        if (
+            self.pair
+            and not self.busy
+            and not self.paused
+            and not getattr(self, "editing", False)
+            and time.monotonic() >= self.due
+        ):
+            self.backup(auto=True)
+        self.w.after(180, self.tick)
+
+    def catalog(self):
+        a = self.pair[0]
+        rows = {}
+        self.bad_records = []
+        for key in a.keys():
+            try:
+                data = a.read(key)
+                label = data.get("title") or data["mode"]
+                if data.get("skipped"):
+                    label = "INCOMPLETE / " + label
+                rows[key] = (data["at"][:19].replace("T", "  "), label)
+            except (Problem, OSError, ValueError, KeyError, AttributeError, TypeError):
+                self.bad_records.append(f"Unreadable record {key}.json")
+        used = (
+            sum(x.stat().st_size for x in a.objects.iterdir())
+            if a.objects.exists()
+            else 0
+        )
+        return rows, used
+
+    def display(self, info):
+        rows, used = info
+        cap = self.pair[0].limit
+        self.usage.set(
+            f"{len(rows)} snapshots   •   {used/1024**3:.2f} GiB"
+            + (f" / {cap//1024**3} GiB" if cap else "")
+        )
+        if rows == self.rows:
+            return
+        old = self.current
+        self.rows = rows
+        self.history.delete(*self.history.get_children())
+        for key, values in rows.items():
+            self.history.insert("", "end", iid=key, values=values)
+        if rows:
+            key = old if old in rows else next(iter(rows))
+            self.history.selection_set(key)
+            self.history.see(key)
+            self.details()
+
+    def details(self, event=None):
+        selected = self.history.selection()
+        if not selected:
+            return
+        self.current = None
+        self.files.delete(*self.files.get_children())
+        try:
+            data = self.pair[0].read(selected[0])
+            for f in data["files"]:
+                self.files.insert(
+                    "",
+                    "end",
+                    iid=entry_id(f),
+                    values=(
+                        slot(f["path"]) or "Other",
+                        stamp(f["modified_ns"]),
+                        f'{f["bytes"]/1048576:.2f}',
+                        f["path"],
+                    ),
+                )
+            self.current = selected[0]
+            if data.get("skipped"):
+                self.message.set("Incomplete. Skipped " + ", ".join(data["skipped"]))
+        except Exception as e:
+            self.message.set(str(e))
+
+    def run(self, fn, auto=False):
+        if self.busy or not self.pair:
+            return
+        self.busy = True
+        self.enable(False)
+        if not auto:
+            self.message.set("Working…")
+
+        def worker():
+            result = error = info = None
+            try:
+                result = fn()
+            except Exception as e:
+                error = str(e) or type(e).__name__
+            try:
+                if (
+                    time.monotonic() >= self.next_refresh
+                    or not self.rows
+                    or not auto
+                    or any(
+                        a.checked_id and a.checked_id not in self.rows
+                        for a in self.pair
+                    )
+                ):
+                    info = self.catalog()
+            except Exception as e:
+                error = error or str(e)
+
+            def finish():
+                self.busy = False
+                self.enable(True)
+                if info is not None:
+                    self.display(info)
+                    self.next_refresh = time.monotonic() + 300
+                if error:
+                    self.status(error, True)
+                    self.message.set(
+                        "Operation incomplete. Check folders and free space."
+                    )
+                    if self.tray_ready.is_set():
+                        self.tray.title = "Dockwatch • Backup needs attention"
+                        if self.last_alert != error:
+                            try:
+                                self.tray.notify(error[:180], "Backup needs attention")
+                            except Exception:
+                                pass
+                        self.last_alert = error
+                elif result:
+                    if auto:
+                        self.status(result)
+                        if self.tray_ready.is_set():
+                            self.tray.title = TITLE
+                    else:
+                        msg, path, key = result
+                        self.message.set(msg)
+                        if key and self.history.exists(key):
+                            self.history.selection_set(key)
+                            self.history.see(key)
+                        if path:
+                            self.open_folder(path)
+                warnings = list(
+                    dict.fromkeys(
+                        self.bad_records
+                        + [line for ar in self.pair for line in ar.warnings]
+                    )
+                )
+                if not warnings and not error:
+                    self.last_alert = None
+                if warnings and not error:
+                    self.status("  |  ".join(warnings), True)
+                    if self.tray_ready.is_set():
+                        self.tray.title = "Dockwatch - check archive warnings"
+                        if self.last_alert != warnings[0]:
+                            try:
+                                self.tray.notify(
+                                    warnings[0][:180], "Check backup warnings"
+                                )
+                            except Exception:
+                                pass
+                            self.last_alert = warnings[0]
+                if auto:
+                    self.due = time.monotonic() + INTERVAL
+
+            self.jobs.put(finish)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def backup(self, auto=False, title=""):
+        def capture():
+            live, rot = self.pair
+            try:
+                require_idle()
+            except GameActive as e:
+                live.observed = rot.observed = None
+                if auto:
+                    return str(e)
+                return str(e), None, None
+            try:
+                data = live.capture(automatic=auto, title=title)
+            except (OSError, Problem) as e:
+                if isinstance(e, GameActive):
+                    raise
+                live_error = e
+                data = None
+            else:
+                live_error = None
+            rot.warnings = []
+            if rot.live.exists():
+                try:
+                    rot.capture(automatic=auto)
+                except (OSError, Problem) as exc:
+                    rot.warnings.append("Rotation backup failed: " + str(exc))
+            if live_error:
+                raise live_error
+            if auto:
+                return (
+                    live.state
+                    + "   •   "
+                    + datetime.now().strftime("%H:%M:%S")
+                    + "   •   "
+                    + str(live.live)
+                )
+
+            return (
+                (
+                    "Incomplete snapshot"
+                    if data.get("skipped")
+                    else "Verified current save set"
+                )
+                + " • "
+                + data["id"],
+                None,
+                data["id"],
+            )
+
+        self.run(capture, auto)
+
+    def milestone(self):
+        if self.busy or not self.pair:
+            return
+        self.editing = True
+        self.status("Automatic checks suspended while this dialog is open.", True)
+        title = simpledialog.askstring(
+            TITLE, "Name a new snapshot of the current saves", parent=self.w
+        )
+        self.editing = False
+        self.due = 0
+        if self.paused:
+            self.status("Automatic checks paused", True)
+        elif not self.pair:
+            self.status("Choose Settings to begin.", True)
+        if title and title.strip():
+            self.backup(title=title.strip()[:100])
+
+    def verify(self):
+        key = self.current
+        if key:
+
+            def check():
+                data = self.pair[0].verify(key)
+                return (
+                    ("Incomplete snapshot. " if data.get("skipped") else "")
+                    + f"Verified {len(data['files'])} files • {key}",
+                    None,
+                    None,
+                )
+
+            self.run(check)
+
+    def stage(self, single=False):
+        key = self.current
+        if not key:
+            return
+        only = ""
+        if single:
+            selected = self.files.selection()
+            if not selected or self.files.item(selected[0], "values")[0] == "Other":
+                self.message.set("Choose a world slot in the file list first.")
+                return
+            only = selected[0]
+
+        def copy():
+            dest = self.pair[0].stage(key, only)
+            return (
+                (
+                    "Partial copy. "
+                    if single or self.pair[0].read(key).get("skipped")
+                    else ""
+                )
+                + "Verified recovery folder opened. Live files unchanged.",
+                dest,
+                None,
+            )
+
+        self.run(copy)
+
+    def open_folder(self, path):
+        try:
+            os.startfile(str(path))
+        except OSError as e:
+            self.message.set(str(e))
+
+    def open_archive(self):
+        if self.pair:
+            self.open_folder(self.pair[0].root)
+
+
+def fixture(folder):
+    src = folder / "Example" / "SaveGames"
+    for user in ("11111111111111111", "22222222222222222"):
+        f = src / user / (user + "_0.sav")
+        f.parent.mkdir(parents=True)
+        f.write_bytes(user.encode())
+    return dict(source=str(src), archive=str(folder / "Dockwatch Backups"), limit="1")
+
+
+def smoke_test():
+    with tempfile.TemporaryDirectory() as path:
+        w = tk.Tk()
+        w.withdraw()
+        ui = Manager(w, True)
+        ui.activate(fixture(Path(path)))
+        a = ui.pair[0]
+        import safekeep
+
+        # Test only this disposable fixture, including when TLC is running.
+        gamecheck_original = safekeep.game_running
+        active = safekeep.game_running()
+        if active:
+            try:
+                a.capture()
+            except GameActive:
+                pass
+            else:
+                raise AssertionError("Game guard failed")
+        safekeep.game_running = lambda: False
+        data = a.capture(title="First trip")
+        ui.display(ui.catalog())
+        w.update()
+        assert ui.current == data["id"] and len(ui.files.get_children()) == 2
+        a.verify(ui.current)
+        for f in data["files"]:
+            out = a.stage(ui.current, entry_id(f)) / "SaveGames"
+            assert list(out.rglob("*.sav")) == [out / f["path"]]
+            assert (out / f["path"]).read_bytes() == (a.live / f["path"]).read_bytes()
+        safekeep.game_running = gamecheck_original
+        ui.start_tray()
+        ui.wait_for_tray()
+        ui.quit()
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--self-test"]:
+        smoke_test()
+    else:
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.CreateMutexW.restype = ctypes.c_void_p
+        lock = kernel.CreateMutexW(None, False, "Local\\DockwatchTLCManagerBeta")
+        if not lock or ctypes.get_last_error() == 183:
+            messagebox.showinfo(
+                TITLE, "Check the system tray for the running copy of Dockwatch."
+            )
+        else:
+            ctypes.windll.user32.SetProcessDPIAware()
+            root = tk.Tk()
+            from PIL import ImageTk
+
+            icon = ImageTk.PhotoImage(logo())
+            root.iconphoto(True, icon)
+            app = Manager(root)
+            root.mainloop()
