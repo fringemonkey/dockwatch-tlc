@@ -9,6 +9,23 @@ from threading import Event
 from safekeep import Archive, Problem, atomic_json, slot, entry_id
 
 
+class TestAppearance(unittest.TestCase):
+    def test_system_and_overrides(self):
+        import appearance
+
+        with patch("appearance.winreg.OpenKey"), patch(
+            "appearance.winreg.QueryValueEx", return_value=(0, 4)
+        ) as read:
+            self.assertTrue(appearance.is_dark("System"))
+            read.return_value = (1, 4)
+            self.assertFalse(appearance.is_dark("System"))
+            read.side_effect = OSError()
+            self.assertFalse(appearance.is_dark("System"))
+            self.assertTrue(appearance.is_dark("Dark"))
+            self.assertFalse(appearance.is_dark("Light"))
+            self.assertEqual(read.call_count, 3)
+
+
 class TestTray(unittest.TestCase):
     def test_wait_for_delayed_tray_and_timeout(self):
         ui = Manager.__new__(Manager)
@@ -353,3 +370,66 @@ class TestBackups(unittest.TestCase):
             Manager.backup(ui, title="trip")
         self.assertEqual(self.rot.current()["mode"], "History")
         self.assertEqual(self.a.current()["title"], "trip")
+
+    def test_file_zero_and_shared_data(self):
+        for name in ("123_AutoSave_0.sav", "VoyageSaveGame_0.sav", "Account.sav",
+                     "SongsMeta.sav", "steam_autocloud.vdf", "123_1.sav",
+                     "123_AutoSave_1.sav", "VoyageSaveGame_7.sav"):
+            (self.a.live / name).write_bytes(name.encode())
+        old = self.stable(self.a)
+        self.a.slots = [0]
+        excluded = self.a.live / "123_1.sav"
+        excluded.write_bytes(b"")
+        with patch("safekeep.time.sleep"):
+            new = self.a.capture(title="First file")
+        self.assertEqual(new["slots"], [0])
+        self.assertNotIn("skipped", new)
+        self.assertEqual(len(new["files"]), 7)
+        paths = {f["path"] for f in new["files"]}
+        self.assertTrue({"123_AutoSave_0.sav", "VoyageSaveGame_0.sav", "Account.sav",
+                         "SongsMeta.sav", "steam_autocloud.vdf"} <= paths)
+        self.assertFalse({"123_1.sav", "123_AutoSave_1.sav", "VoyageSaveGame_7.sav"} & paths)
+        excluded.write_bytes(b"changed")
+        self.assertEqual(self.a.capture(True)["id"], new["id"])
+        self.assertFalse((self.a.stage(new["id"]) / "SaveGames" / excluded.name).exists())
+        prior = self.a.stage(old["id"]) / "SaveGames" / excluded.name
+        self.assertEqual(prior.read_bytes(), excluded.name.encode())
+        self.assertEqual(excluded.read_bytes(), b"changed")
+
+    def test_selection_changes_with_identical_contents(self):
+        original = self.stable(self.a)
+        self.assertNotIn("slots", original)
+        self.a.slots = [0, 7]
+        filtered = self.a.capture(True)
+        self.assertNotEqual(original["id"], filtered["id"])
+        self.assertEqual(filtered["slots"], [0, 7])
+        self.a.slots = None
+        self.assertNotIn("slots", self.a.capture(True))
+
+    def test_unavailable_selection_never_falls_back_to_all(self):
+        self.a.slots = [4]
+        (self.a.live / "Account.sav").write_bytes(b"account")
+        with self.assertRaisesRegex(Problem, "No usable selected"):
+            self.a.capture(True)
+        self.assertEqual(self.a.keys(), [])
+
+    def test_selected_rotations(self):
+        self.rot.live.mkdir()
+        self.rot.slots = [0, 7]
+        keep = {"123_7__20260102-0304.sav", "123_AutoSave_0_2026-01-02_03_04_05.SAV",
+                "VoyageSaveGame_AutoSave_7.sav", "Account_2026-01-02_03_04_05.sav"}
+        for name in keep | {"123_4__20260102-0304.sav", "123_AutoSave_6.sav"}:
+            (self.rot.live / name).write_bytes(b"rotation")
+        data = self.stable(self.rot)
+        self.assertEqual({f["path"] for f in data["files"]}, keep)
+        self.rot.slots = [5]
+        self.assertIsNone(self.rot.capture(True))
+        self.assertEqual(len(self.rot.keys()), 1)
+
+    def test_slot_settings(self):
+        self.assertIsNone(self.a.slots)
+        for a in archives(dict(self.settings, slots=[7, 0, 7])):
+            self.assertEqual(a.slots, [0, 7])
+        for invalid in ([], False, 0, [True], [-1], [8], "0", [0.0]):
+            with self.subTest(invalid=invalid), self.assertRaises(Problem):
+                archives(dict(self.settings, slots=invalid))

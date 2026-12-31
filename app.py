@@ -14,6 +14,7 @@ from pathlib import Path
 from tkinter import ttk, messagebox, filedialog, simpledialog
 
 from PIL import Image, ImageDraw
+import appearance
 import pystray
 from safekeep import (
     GameActive,
@@ -26,11 +27,12 @@ from safekeep import (
     atomic_json,
     entry_id,
     slot,
+    normalize_slots,
 )
 
 CONFIG = HERE / "settings.json"
 TITLE = "Dockwatch  /  TLC Save Manager"
-NAVY, TEAL, INK = "#102937", "#007568", "#173746"
+NAVY = "#102937"
 
 
 def logo():
@@ -71,6 +73,7 @@ def archives(settings):
         raise Problem("Enter a whole number of GiB, or 0 for unlimited.")
     pair = Archive(src, root), Archive(rotation, root, history=True)
     for a in pair:
+        a.slots = normalize_slots(settings.get("slots"))
         a.limit = int(settings["limit"]) * 1024**3
         if a.limit < 0:
             raise Problem("Choose a nonnegative archive limit.")
@@ -98,28 +101,23 @@ class Manager:
         self.next_refresh = 0
         self.last_alert = None
         w = window
-        w.title(TITLE + "    •    0.1.0 Beta 4")
+        w.title(TITLE + "    •    0.1.0 Beta 5")
         w.geometry("1020x650")
         w.minsize(850, 550)
-        w.configure(bg="#eff4f5")
         w.option_add("*Font", "{Segoe UI} 10")
-        st = ttk.Style()
-        st.theme_use("clam")
-        st.configure("TButton", padding=(11, 7), background="white", foreground=INK)
-        st.configure("Go.TButton", background=TEAL, foreground="white")
-        st.map("Go.TButton", background=[("active", "#005a52")])
-        st.configure("Treeview", rowheight=30, foreground=INK, borderwidth=0)
-        st.configure(
-            "Treeview.Heading", padding=6, background="#dce9ea", foreground=INK
-        )
-        st.map("Treeview", background=[("selected", TEAL)])
+        ttk.Style(w).theme_use("clam")
+        self.notice_error = False
+        self.next_theme_check = 0
+        self.theme = "System"
+        self.dark = appearance.is_dark(self.theme)
+        self.notice_colors = appearance.apply(w, self.dark)
         top = tk.Frame(w, bg=NAVY, padx=20, pady=14)
         top.pack(fill="x")
         tk.Label(
             top, text="Dockwatch", font=("Segoe UI", 20, "bold"), fg="white", bg=NAVY
         ).pack(side="left")
         tk.Label(
-            top, text="  /  TLC SAVE MANAGER     BETA 4", fg="#86e4cf", bg=NAVY
+            top, text="  /  TLC SAVE MANAGER     BETA 5", fg="#86e4cf", bg=NAVY
         ).pack(side="left")
         for name, fn in [
             ("Exit", self.quit),
@@ -127,6 +125,10 @@ class Manager:
             ("Settings", self.settings),
         ]:
             ttk.Button(top, text=name, command=fn).pack(side="right", padx=3)
+        self.coverage = tk.StringVar()
+        tk.Label(top, textvariable=self.coverage, bg=NAVY, fg="#86e4cf").pack(
+            side="left", padx=10
+        )
         self.state = tk.StringVar(value="Choose Settings to begin.")
         self.notice = tk.Label(
             w,
@@ -136,11 +138,11 @@ class Manager:
             wraplength=810,
             padx=20,
             pady=9,
-            bg="#d7f2e8",
-            fg="#12493f",
+            bg=self.notice_colors[0][0],
+            fg=self.notice_colors[0][1],
         )
         self.notice.pack(fill="x")
-        bar = tk.Frame(w, bg=w["bg"])
+        bar = ttk.Frame(w)
         bar.pack(fill="x", padx=16, pady=12)
         self.controls = []
         for name, fn in [
@@ -158,18 +160,16 @@ class Manager:
             b.pack(side="left", padx=3)
             self.controls.append(b)
         self.usage = tk.StringVar()
-        tk.Label(bar, textvariable=self.usage, bg=w["bg"], fg=INK).pack(side="right")
+        ttk.Label(bar, textvariable=self.usage).pack(side="right")
         self.message = tk.StringVar(value="Select a snapshot to inspect its files.")
-        bottom = tk.Frame(w, bg=w["bg"])
+        bottom = ttk.Frame(w)
         bottom.pack(side="bottom", fill="x", padx=18, pady=12)
-        tk.Label(
+        ttk.Label(
             bottom,
             textvariable=self.message,
             wraplength=790,
             anchor="w",
             justify="left",
-            bg=w["bg"],
-            fg=INK,
         ).pack(fill="x", pady=6)
         for name, fn in [
             ("Verify snapshot", self.verify),
@@ -179,20 +179,22 @@ class Manager:
             b = ttk.Button(bottom, text=name, command=fn)
             b.pack(side="left", padx=(0, 7))
             self.controls.append(b)
-        tk.Label(
+        ttk.Label(
             bottom,
             text="Recovery copies only • Live saves stay untouched",
-            bg=w["bg"],
-            fg=TEAL,
+            style="Accent.TLabel",
         ).pack(side="right")
-        panes = tk.PanedWindow(w, orient="horizontal", sashwidth=7, bg=w["bg"], bd=0)
+        self.panes = panes = tk.PanedWindow(
+            w, orient="horizontal", sashwidth=7, bg=w["bg"], bd=0
+        )
         panes.pack(fill="both", expand=True, padx=18)
         self.history = self.table(
             panes, "SNAPSHOTS", [("Captured", 148), ("Milestone / source", 178)]
         )
+        self.file_header = tk.StringVar(value="FILES IN SNAPSHOT")
         self.files = self.table(
             panes,
-            "FILES IN SNAPSHOT",
+            self.file_header,
             [("Slot", 82), ("Modified", 144), ("MiB", 60), ("Profile / file", 228)],
         )
         self.history.bind("<<TreeviewSelect>>", self.details)
@@ -215,16 +217,18 @@ class Manager:
             b.state(["!disabled" if enabled else "disabled"])
 
     def table(self, parent, title, cols):
-        frame = tk.Frame(parent, bg="white")
+        frame = ttk.Frame(parent, style="Panel.TFrame")
         parent.add(frame, minsize=250, stretch="always")
-        tk.Label(
+        ttk.Label(
             frame,
-            text=title,
-            bg="white",
-            fg=INK,
+            **(
+                {"textvariable": title}
+                if isinstance(title, tk.StringVar)
+                else {"text": title}
+            ),
+            style="Panel.TLabel",
             anchor="w",
-            padx=10,
-            pady=8,
+            padding=(10, 8),
             font=("Segoe UI", 9, "bold"),
         ).pack(fill="x")
         tree = ttk.Treeview(
@@ -246,7 +250,16 @@ class Manager:
 
     def status(self, text, error=False):
         self.state.set(text)
-        self.notice.configure(bg="#ffe3d4" if error else "#d7f2e8")
+        self.notice_error = error
+        bg, fg = self.notice_colors[error]
+        self.notice.configure(bg=bg, fg=fg)
+
+    def apply_theme(self, mode):
+        self.theme = mode if mode in appearance.THEMES else "System"
+        self.dark = appearance.is_dark(self.theme)
+        self.notice_colors = appearance.apply(self.w, self.dark)
+        self.panes.configure(bg=self.w["bg"])
+        self.status(self.state.get(), self.notice_error)
 
     def start_tray(self):
         def launch(icon, item):
@@ -322,7 +335,7 @@ class Manager:
             ]
         ):
             v = values[key] = tk.StringVar(value=initial[key])
-            tk.Label(t, text=label).grid(
+            ttk.Label(t, text=label).grid(
                 row=i * 2, column=0, sticky="w", padx=16, pady=(12, 2)
             )
             ttk.Entry(
@@ -347,15 +360,85 @@ class Manager:
                 ttk.Button(t, text="Browse", command=browse).grid(
                     row=i * 2 + 1, column=1, padx=(0, 16)
                 )
-        tk.Label(
+        original = self.theme
+        theme = tk.StringVar(value=original)
+
+        def preview():
+            self.apply_theme(theme.get())
+            t.configure(bg=self.w["bg"])
+            appearance.title_bar(t, self.dark)
+
+        t.configure(bg=self.w["bg"])
+        appearance.title_bar(t, self.dark)
+        appearance_row = ttk.Frame(t)
+        appearance_row.grid(row=6, columnspan=2, sticky="ew", padx=16, pady=(10, 4))
+        ttk.Label(appearance_row, text="Appearance").pack(side="left", padx=(0, 12))
+        for mode in appearance.THEMES:
+            ttk.Radiobutton(
+                appearance_row, text=mode, variable=theme, value=mode, command=preview
+            ).pack(side="left", padx=3)
+
+        chosen = initial.get("slots")
+        if not isinstance(chosen, list):
+            chosen = None
+        all_slots = tk.BooleanVar(value=chosen is None)
+        checks = {}
+        section = ttk.Frame(t)
+        section.grid(row=7, columnspan=2, sticky="ew", padx=16)
+
+        def toggle_all():
+            for v in checks.values():
+                v.set(all_slots.get())
+
+        def toggle_one():
+            all_slots.set(False)
+
+        ttk.Checkbutton(
+            section, text="Protect all slots", variable=all_slots, command=toggle_all
+        ).grid(row=0, columnspan=4, sticky="w")
+        for i in range(8):
+            section.columnconfigure(i % 4, weight=1)
+            checks[i] = tk.BooleanVar(value=chosen is None or i in chosen)
+            ttk.Checkbutton(
+                section,
+                text=f"File {i} / Slot {i + 1}",
+                variable=checks[i],
+                command=toggle_one,
+            ).grid(row=1 + i // 4, column=i % 4, sticky="w")
+        ttk.Label(
             t,
             justify="left",
-            text="Backups wait for TLC to close. Checks every 20 seconds. Includes game rotations.\nAt the limit backups pause. No pruning. Changing location leaves old archives in place.",
-        ).grid(row=6, columnspan=2, padx=16, pady=14)
+            wraplength=max(552, int(5.6 * t.winfo_fpixels("1i"))),
+            text="Protect matching file numbers across profiles, including autosaves and rotations. "
+            "Choose File 0 for AutoSave_0 even if you use a different manual slot. "
+            "Account files stay included. Existing snapshots stay intact.",
+        ).grid(row=8, columnspan=2, sticky="w", padx=16, pady=(5, 8))
+        ttk.Label(
+            t,
+            justify="left",
+            wraplength=max(552, int(5.6 * t.winfo_fpixels("1i"))),
+            text="Checks every 20 seconds after TLC closes. At the limit, backups pause. "
+            "Changing folders leaves old archives in place.",
+        ).grid(row=9, columnspan=2, sticky="w", padx=16, pady=(0, 12))
+
+        def cancel():
+            self.apply_theme(original)
+            t.destroy()
+
+        t.protocol("WM_DELETE_WINDOW", cancel)
+        t.bind("<Escape>", lambda _: cancel())
 
         def save():
             try:
                 cfg = {k: v.get().strip() for k, v in values.items()}
+                cfg["theme"] = theme.get()
+                cfg["slots"] = (
+                    None
+                    if all_slots.get()
+                    else [i for i, v in checks.items() if v.get()]
+                )
+                if cfg["slots"] == []:
+                    raise Problem("Choose at least one slot or protect all slots.")
                 a, _ = archives(cfg)
                 if not a.live.is_dir() and not a.snapshots.is_dir():
                     raise Problem(
@@ -368,9 +451,21 @@ class Manager:
             except Exception as e:
                 messagebox.showerror(TITLE, str(e), parent=t)
 
-        ttk.Button(t, text="Save settings", command=save, style="Go.TButton").grid(
-            row=7, columnspan=2, pady=(0, 16)
-        )
+        actions = ttk.Frame(t)
+        actions.grid(row=10, columnspan=2, pady=(0, 16))
+        ttk.Button(actions, text="Cancel", command=cancel).pack(side="left", padx=4)
+        ttk.Button(
+            actions, text="Save settings", command=save, style="Go.TButton"
+        ).pack(side="left", padx=4)
+        t.update_idletasks()
+        if t.winfo_reqheight() > t.winfo_screenheight() - 80:
+            # Preserve space for Save on compact high-DPI desktops.
+            for note in t.grid_slaves(row=9):
+                note.grid_remove()
+            t.update_idletasks()
+        x = max(0, (t.winfo_screenwidth() - t.winfo_reqwidth()) // 2)
+        y = max(0, (t.winfo_screenheight() - t.winfo_reqheight() - 60) // 2)
+        t.geometry(f"+{x}+{y}")
         self.w.wait_window(t)
         self.editing = False
         self.due = 0
@@ -382,6 +477,12 @@ class Manager:
     def activate(self, cfg):
         self.pair = archives(cfg)
         self.config = cfg
+        self.apply_theme(cfg.get("theme", "System"))
+        slots = self.pair[0].slots
+        self.coverage.set(
+            "All slots" if slots is None else "Files " + ", ".join(map(str, slots))
+        )
+        self.file_header.set("FILES IN SNAPSHOT")
         self.rows.clear()
         self.history.delete(*self.history.get_children())
         self.files.delete(*self.files.get_children())
@@ -400,6 +501,12 @@ class Manager:
         self.status("Automatic checks paused" if self.paused else "Resuming…")
 
     def tick(self):
+        if self.theme == "System" and time.monotonic() >= self.next_theme_check:
+            self.next_theme_check = time.monotonic() + 5
+            if self.dark != appearance.is_dark("System") and not getattr(
+                self, "editing", False
+            ):
+                self.apply_theme("System")
         while not self.jobs.empty():
             self.jobs.get()()
             if getattr(self, "closing", False):
@@ -422,6 +529,8 @@ class Manager:
             try:
                 data = a.read(key)
                 label = data.get("title") or data["mode"]
+                if data.get("slots"):
+                    label = "Filtered / " + label
                 if data.get("skipped"):
                     label = "INCOMPLETE / " + label
                 rows[key] = (data["at"][:19].replace("T", "  "), label)
@@ -438,8 +547,8 @@ class Manager:
         rows, used = info
         cap = self.pair[0].limit
         self.usage.set(
-            f"{len(rows)} snapshots   •   {used/1024**3:.2f} GiB"
-            + (f" / {cap//1024**3} GiB" if cap else "")
+            f"{len(rows)} snapshots   •   {used / 1024**3:.2f} GiB"
+            + (f" / {cap // 1024**3} GiB" if cap else "")
         )
         if rows == self.rows:
             return
@@ -462,6 +571,15 @@ class Manager:
         self.files.delete(*self.files.get_children())
         try:
             data = self.pair[0].read(selected[0])
+            scope = data.get("slots")
+            self.file_header.set(
+                "FILES IN SNAPSHOT"
+                + (
+                    "    •    File numbers " + ", ".join(map(str, scope))
+                    if scope
+                    else ""
+                )
+            )
             for f in data["files"]:
                 self.files.insert(
                     "",
@@ -470,7 +588,7 @@ class Manager:
                     values=(
                         slot(f["path"]) or "Other",
                         stamp(f["modified_ns"]),
-                        f'{f["bytes"]/1048576:.2f}',
+                        f"{f['bytes'] / 1048576:.2f}",
                         f["path"],
                     ),
                 )
@@ -607,6 +725,8 @@ class Manager:
                 (
                     "Incomplete snapshot"
                     if data.get("skipped")
+                    else "Verified selected files"
+                    if data.get("slots")
                     else "Verified current save set"
                 )
                 + " • "
@@ -662,11 +782,12 @@ class Manager:
             only = selected[0]
 
         def copy():
+            data = self.pair[0].read(key)
             dest = self.pair[0].stage(key, only)
             return (
                 (
                     "Partial copy. "
-                    if single or self.pair[0].read(key).get("skipped")
+                    if single or data.get("skipped") or data.get("slots")
                     else ""
                 )
                 + "Verified recovery folder opened. Live files unchanged.",

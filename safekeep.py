@@ -149,12 +149,32 @@ def check_child(base, rel):
     return path
 
 
-def slot(rel):
+def normalize_slots(value):
+    """None means every slot, including numbers introduced by future game builds."""
+    if value is None:
+        return None
+    if not isinstance(value, list) or not value or any(
+        type(n) is not int or n not in range(8) for n in value
+    ):
+        raise Problem("Choose all slots or select at least one file from 0 to 7.")
+    return sorted(set(value))
+
+
+def _slot_match(rel):
     name = PurePosixPath(rel).name
     name = re.sub(
-        r"(?:_\d{4}-\d{2}-\d{2}_\d\d_\d\d_\d\d|__\d{8}-\d{4})\.sav$", ".sav", name
+        r"(?:_\d{4}-\d{2}-\d{2}_\d\d_\d\d_\d\d|__\d{8}-\d{4})\.sav$", ".sav", name, flags=re.I
     )
-    m = re.fullmatch(r"(\d+|VoyageSaveGame)_(AutoSave_)?(\d+)\.sav", name, re.I)
+    return re.fullmatch(r"(\d+|VoyageSaveGame)_(AutoSave_)?(\d+)\.sav", name, re.I)
+
+
+def slot_index(rel):
+    match = _slot_match(rel)
+    return int(match[3]) if match else None
+
+
+def slot(rel):
+    m = _slot_match(rel)
     if not m:
         return None
     which = "Auto " if m[2] else "Slot "
@@ -183,6 +203,7 @@ class Archive:
         self.state = "Waiting for first check"
         self.checked_id = ""
         self.history = history
+        self.slots = None
         self.limit = 0
         self.last_full_check = 0
         self.wait_start = None
@@ -221,6 +242,12 @@ class Archive:
                     if p.is_dir():
                         descend(p)
                     elif p.is_file():
+                        # Preserve account data and unknown formats. Exclusions are
+                        # intentional, so never treat an unchecked slot as damaged.
+                        if self.slots is not None:
+                            number = slot_index(rel)
+                            if number is not None and number not in self.slots:
+                                continue
                         st = p.stat()
                         if not st.st_size and p.suffix.lower() == ".sav":
                             self.skipped[rel] = "empty save"
@@ -234,7 +261,8 @@ class Archive:
         descend(self.live)
         if not any(slot(k) for k in files) and not (self.history and not self.skipped):
             raise Problem(
-                "No usable world saves. Existing copies were not changed. "
+                ("No usable selected saves. " if self.slots else "No usable world saves. ")
+                + "Existing copies were not changed. "
                 + " ".join(self.skipped)
             )
         return files
@@ -260,6 +288,7 @@ class Archive:
             or not isinstance(data.get("title", ""), str)
         ):
             raise Problem("Invalid backup record.")
+        normalize_slots(data.get("slots"))
         files = data["files"]
         if (
             data["id"] != key
@@ -398,6 +427,7 @@ class Archive:
             same = (
                 automatic
                 and last
+                and last.get("slots") == self.slots
                 and last["id"] == self.checked_id
                 and not last.get("skipped")
                 and not skipped
@@ -464,6 +494,7 @@ class Archive:
                             self._check(f)
                     if (
                         last
+                        and last.get("slots") == self.slots
                         and last["files"] == files
                         and last.get("skipped", {}) == omitted
                         and not title
@@ -481,6 +512,8 @@ class Archive:
                             ),
                             files=files,
                         )
+                        if self.slots is not None:
+                            data["slots"] = self.slots.copy()
                         if omitted:
                             data["skipped"] = omitted
                         if title:

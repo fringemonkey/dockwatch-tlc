@@ -1,12 +1,20 @@
 # Dockwatch / TLC Save Manager
-Windows x64 · 0.1.0 beta 4 · Unofficial community utility for The Last Caretaker
+Windows x64 · 0.1.0 beta 5 · Unofficial community utility for The Last Caretaker
 
-[Download Beta 4 for Windows x64](https://github.com/fringemonkey/dockwatch-tlc/releases/download/v0.1.0-beta.4/Dockwatch-TLC-0.1.0-beta4-win64.zip) | [Report a bug](https://github.com/fringemonkey/dockwatch-tlc/issues/new)
+[Download Beta 5 for Windows x64](https://github.com/fringemonkey/dockwatch-tlc/releases/download/v0.1.0-beta.5/Dockwatch-TLC-0.1.0-beta5-win64.zip) | [Report a bug](https://github.com/fringemonkey/dockwatch-tlc/issues/new)
 
 Dockwatch backs up your local saves after you close the game. You can name milestones, verify backups and recover a copy without overwriting your current game.
 
+## New in Beta 5
+
+Close any earlier Dockwatch instance before launching this build. Existing settings default to **System** and **Protect all slots**. In Settings, choose Light or Dark to override the Windows app theme.
+
+To back up just file 0, uncheck **Protect all slots**, select only **File 0 / Slot 1** and save settings. This includes manual file 0, AutoSave_0 and their recognized rotations across all profiles. The numbers refer to filenames. An autosave can belong to a different world. Include file 0 if you want AutoSave_0, even when your manual save uses another number.
+
+The selection applies to future automatic backups, manual backups and milestones. Shared account files, settings and unrecognized files remain included when a selected save is backed up. If no selected world is readable, Dockwatch warns you instead of claiming a successful live backup. Changing the selection leaves existing snapshots intact. A filtered recovery copy only contains the files that were captured. Never replace your whole save folder with a filtered copy.
+
 ## Before testing
-Stop using Beta 1. Its reader can block save replacement on Windows. Beta 4 waits until TLC closes for automatic backups, manual backups and milestones. Leave the manager running after the game exits. No snapshots are taken during play, so overwrites within a session may be missed. Detection uses standard Voyage and The Last Caretaker process names. Unknown executables, starting TLC mid-copy or another writer such as Steam Cloud can still race a read. Wait for copying and sync to finish before launching. Tested on disposable saves.
+Stop using Beta 1. Its reader can block save replacement on Windows. Beta 5 waits until TLC closes for automatic backups, manual backups and milestones. Leave the manager running after the game exits. No snapshots are taken during play, so overwrites within a session may be missed. Detection uses standard Voyage and The Last Caretaker process names. Unknown executables, starting TLC mid-copy or another writer such as Steam Cloud can still race a read. Wait for copying and sync to finish before launching. Tested on disposable saves.
 
 ## First run
 1. Extract the ZIP. Run Dockwatch-TLC.exe as your regular Windows user. This beta is unsigned. SmartScreen or antivirus software may flag this single-file executable. Check its origin and checksum before use. Leave protections enabled. No installation, administrator rights, Python, account or network connection required.
