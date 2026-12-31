@@ -15,6 +15,7 @@ from tkinter import ttk, messagebox, filedialog, simpledialog
 
 from PIL import Image, ImageDraw
 import appearance
+import mirror
 import pystray
 from safekeep import (
     GameActive,
@@ -77,6 +78,13 @@ def archives(settings):
         a.limit = int(settings["limit"]) * 1024**3
         if a.limit < 0:
             raise Problem("Choose a nonnegative archive limit.")
+    if settings.get("cloud"):
+        pair[0].mirror = mirror.Mirror(
+            pair[0],
+            settings["cloud"],
+            settings.get("keep", mirror.KEEP),
+            avoid=(src, rotation, LIVE, LIVE.parent / "SaveGameBackups", HERE),
+        )
     return pair
 
 
@@ -101,7 +109,7 @@ class Manager:
         self.next_refresh = 0
         self.last_alert = None
         w = window
-        w.title(TITLE + "    •    0.1.0 Beta 5")
+        w.title(TITLE + "    •    0.1.0 Beta 6")
         w.geometry("1020x650")
         w.minsize(850, 550)
         w.option_add("*Font", "{Segoe UI} 10")
@@ -117,7 +125,7 @@ class Manager:
             top, text="Dockwatch", font=("Segoe UI", 20, "bold"), fg="white", bg=NAVY
         ).pack(side="left")
         tk.Label(
-            top, text="  /  TLC SAVE MANAGER     BETA 5", fg="#86e4cf", bg=NAVY
+            top, text="  /  TLC SAVE MANAGER     BETA 6", fg="#86e4cf", bg=NAVY
         ).pack(side="left")
         for name, fn in [
             ("Exit", self.quit),
@@ -417,9 +425,40 @@ class Manager:
             t,
             justify="left",
             wraplength=max(552, int(5.6 * t.winfo_fpixels("1i"))),
-            text="Checks every 20 seconds after TLC closes. At the limit, backups pause. "
+            text="The second copy is off unless you choose a folder. Your sync app does the uploading. "
+            "Checks every 20 seconds after TLC closes. At the limit, backups pause. "
             "Changing folders leaves old archives in place.",
-        ).grid(row=9, columnspan=2, sticky="w", padx=16, pady=(0, 12))
+        ).grid(row=10, columnspan=2, sticky="w", padx=16, pady=(0, 12))
+
+        OFF = "Off"
+        cloud = tk.StringVar(value=initial.get("cloud") or OFF)
+        keep = tk.StringVar(value=initial.get("keep", mirror.KEEP))
+        second = ttk.Frame(t)
+        second.grid(row=9, columnspan=2, sticky="ew", padx=16, pady=(0, 8))
+        second.columnconfigure(0, weight=1)
+        ttk.Label(second, text="Also keep a copy in OneDrive, Google Drive, Box...").grid(
+            row=0, column=0, sticky="w", pady=(0, 2)
+        )
+        folders = [OFF] + [str(p) for p in mirror.candidates()]
+        if cloud.get() not in folders:
+            folders.append(cloud.get())
+        ttk.Combobox(
+            second, textvariable=cloud, values=folders, state="readonly"
+        ).grid(row=1, column=0, sticky="ew", padx=(0, 16))
+
+        def browse_cloud():
+            path = filedialog.askdirectory(parent=t, mustexist=True)
+            if path:
+                cloud.set(str(Path(path)))
+
+        ttk.Button(second, text="Browse", command=browse_cloud).grid(row=1, column=1)
+        amount = ttk.Frame(second)
+        amount.grid(row=2, columnspan=2, sticky="w", pady=(6, 0))
+        ttk.Label(amount, text="Copy the newest").pack(side="left")
+        ttk.Entry(amount, textvariable=keep, width=5).pack(side="left", padx=6)
+        ttk.Label(amount, text="snapshots plus every milestone • 0 for all").pack(
+            side="left"
+        )
 
         def cancel():
             self.apply_theme(original)
@@ -439,6 +478,10 @@ class Manager:
                 )
                 if cfg["slots"] == []:
                     raise Problem("Choose at least one slot or protect all slots.")
+                cfg["cloud"] = "" if cloud.get() == OFF else cloud.get()
+                cfg["keep"] = mirror.parse_keep(keep.get().strip())
+                if cfg["cloud"] and not Path(cfg["cloud"]).is_dir():
+                    raise Problem("The second copy folder is unavailable.")
                 a, _ = archives(cfg)
                 if not a.live.is_dir() and not a.snapshots.is_dir():
                     raise Problem(
@@ -452,7 +495,7 @@ class Manager:
                 messagebox.showerror(TITLE, str(e), parent=t)
 
         actions = ttk.Frame(t)
-        actions.grid(row=10, columnspan=2, pady=(0, 16))
+        actions.grid(row=11, columnspan=2, pady=(0, 16))
         ttk.Button(actions, text="Cancel", command=cancel).pack(side="left", padx=4)
         ttk.Button(
             actions, text="Save settings", command=save, style="Go.TButton"
@@ -460,7 +503,7 @@ class Manager:
         t.update_idletasks()
         if t.winfo_reqheight() > t.winfo_screenheight() - 80:
             # Preserve space for Save on compact high-DPI desktops.
-            for note in t.grid_slaves(row=9):
+            for note in t.grid_slaves(row=10):
                 note.grid_remove()
             t.update_idletasks()
         x = max(0, (t.winfo_screenwidth() - t.winfo_reqwidth()) // 2)
@@ -712,9 +755,17 @@ class Manager:
                     rot.warnings.append("Rotation backup failed: " + str(exc))
             if live_error:
                 raise live_error
+            copied = ""
+            if live.mirror and data:
+                failure = live.mirror.sync()
+                if failure:
+                    live.warnings.append(failure)
+                else:
+                    copied = "   •   Second copy current"
             if auto:
                 return (
                     live.state
+                    + copied
                     + "   •   "
                     + datetime.now().strftime("%H:%M:%S")
                     + "   •   "
@@ -730,7 +781,8 @@ class Manager:
                     else "Verified current save set"
                 )
                 + " • "
-                + data["id"],
+                + data["id"]
+                + copied,
                 None,
                 data["id"],
             )

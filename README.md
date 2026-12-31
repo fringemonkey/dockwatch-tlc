@@ -1,20 +1,32 @@
 # Dockwatch / TLC Save Manager
-Windows x64 · 0.1.0 beta 5 · Unofficial community utility for The Last Caretaker
+Windows x64 · 0.1.0 beta 6 · Unofficial community utility for The Last Caretaker
 
-[Download Beta 5 for Windows x64](https://github.com/fringemonkey/dockwatch-tlc/releases/download/v0.1.0-beta.5/Dockwatch-TLC-0.1.0-beta5-win64.zip) | [Report a bug](https://github.com/fringemonkey/dockwatch-tlc/issues/new)
+[Download Beta 6 for Windows x64](https://github.com/fringemonkey/dockwatch-tlc/releases/download/v0.1.0-beta.6/Dockwatch-TLC-0.1.0-beta6-win64.zip) | [Report a bug](https://github.com/fringemonkey/dockwatch-tlc/issues/new)
 
 Dockwatch backs up your local saves after you close the game. You can name milestones, verify backups and recover a copy without overwriting your current game.
 
-## New in Beta 5
+## New in Beta 6: a second copy in your cloud folder
 
-Close any earlier Dockwatch instance before launching this build. Existing settings default to **System** and **Protect all slots**. In Settings, choose Light or Dark to override the Windows app theme.
+If OneDrive, Google Drive, Box or another sync app already runs on your PC, Dockwatch can keep a second copy in its folder. This is off by default. In Settings, pick a detected folder or browse to one. Check the path if you have both a personal and a work account. Snapshots contain your Steam ID and account files, so avoid shared folders.
+
+Dockwatch copies files into the folder. Your sync app does the uploading, and Dockwatch cannot tell if an upload finished. Check the sync app itself.
+
+By default the copy holds the newest 10 snapshots plus every milestone. Change the number in Settings, or use 0 for everything. Rotation snapshots count toward the number, and the newest snapshot of your current saves is always included. Older snapshots are removed from the second copy only while your local archive still lists them. Local snapshots are never removed. Turning the copy off or changing its folder leaves the old copy in place.
+
+A full set of saves can exceed 100 MB, so check your cloud plan's free space. Files also take space on your PC unless your sync app keeps them online only. If a copy fails, Dockwatch warns you, keeps the local backup and tries again after about five minutes. Copying pauses when the folder's drive is low on space: below 5 GiB on the same drive as your archive, or 1 GiB on another drive.
+
+To recover on another PC, download the whole folder at `Dockwatch\<PC name>\Dockwatch Backups` to a local drive. In Settings, choose the folder that contains Dockwatch Backups, then verify a snapshot.
+
+## Slots and appearance
+
+Close any earlier Dockwatch instance before launching this build. Settings from before Beta 5 default to **System** and **Protect all slots**. In Settings, choose Light or Dark to override the Windows app theme.
 
 To back up just file 0, uncheck **Protect all slots**, select only **File 0 / Slot 1** and save settings. This includes manual file 0, AutoSave_0 and their recognized rotations across all profiles. The numbers refer to filenames. An autosave can belong to a different world. Include file 0 if you want AutoSave_0, even when your manual save uses another number.
 
 The selection applies to future automatic backups, manual backups and milestones. Shared account files, settings and unrecognized files remain included when a selected save is backed up. If no selected world is readable, Dockwatch warns you instead of claiming a successful live backup. Changing the selection leaves existing snapshots intact. A filtered recovery copy only contains the files that were captured. Never replace your whole save folder with a filtered copy.
 
 ## Before testing
-Stop using Beta 1. Its reader can block save replacement on Windows. Beta 5 waits until TLC closes for automatic backups, manual backups and milestones. Leave the manager running after the game exits. No snapshots are taken during play, so overwrites within a session may be missed. Detection uses standard Voyage and The Last Caretaker process names. Unknown executables, starting TLC mid-copy or another writer such as Steam Cloud can still race a read. Wait for copying and sync to finish before launching. Tested on disposable saves.
+Stop using Beta 1. Its reader can block save replacement on Windows. Dockwatch waits until TLC closes for automatic backups, manual backups and milestones. Leave the manager running after the game exits. No snapshots are taken during play, so overwrites within a session may be missed. Detection uses standard Voyage and The Last Caretaker process names. Unknown executables, starting TLC mid-copy or another writer such as Steam Cloud can still race a read. Wait for copying and sync to finish before launching. Tested on disposable saves.
 
 ## First run
 1. Extract the ZIP. Run Dockwatch-TLC.exe as your regular Windows user. This beta is unsigned. SmartScreen or antivirus software may flag this single-file executable. Check its origin and checksum before use. Leave protections enabled. No installation, administrator rights, Python, account or network connection required.
@@ -23,7 +35,7 @@ Stop using Beta 1. Its reader can block save replacement on Windows. Beta 5 wait
 4. Close TLC and wait for Steam sync to finish. Click Back up now and then Verify snapshot. Check the profile path and slot timestamps. New milestone takes a named snapshot of the current saves.
 5. Use Hide to tray while playing. Click the shield or choose Open Dockwatch from its menu. Exit or closing the window stops checks. Launch the app yourself each session.
 
-The first automatic snapshot needs two stable checks. Automatic polling runs about every 20 seconds. Fast overwrites can be missed. All profiles and account files in SaveGames are included, so treat archives as private. Unchanged files share storage. The default 20 GiB cap covers shared file data, excluding metadata and recovery copies. At the cap, unique new data pauses until you raise the limit or switch folders. A separate reserve keeps 5 GiB free. No automatic deletion. Keep the entire archive together. Changing locations leaves earlier archives in place. Browse to their parent folder to reopen them.
+The first automatic snapshot needs two stable checks. Automatic polling runs about every 20 seconds. Fast overwrites can be missed. All profiles and account files in SaveGames are included, so treat archives as private. Unchanged files share storage. The default 20 GiB cap covers shared file data, excluding metadata and recovery copies. At the cap, unique new data pauses until you raise the limit or switch folders. A separate reserve keeps 5 GiB free. No automatic deletion from the archive. Keep the entire archive together. Changing locations leaves earlier archives in place. Browse to their parent folder to reopen them.
 
 ## Incomplete backups
 An incomplete snapshot lists skipped files. Check the warnings and make a fresh backup after resolving them. A missing or unreadable snapshot record is skipped. Preserve the archive for investigation. When matching live data is available, the manager moves damaged objects to Quarantine and replaces them with verified copies. Quarantine and temporary working space are outside the data limit. The game rotation folder is backed up separately, including on manual captures. An empty rotation folder is normal.

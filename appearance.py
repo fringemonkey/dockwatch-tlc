@@ -136,6 +136,25 @@ def apply(window, dark):
         foreground=[("readonly", text)],
         bordercolor=[("focus", accent)],
     )
+    st.configure(
+        "TCombobox",
+        fieldbackground=panel,
+        background=panel,
+        foreground=text,
+        arrowcolor=text,
+        padding=4,
+        lightcolor=panel,
+        darkcolor=panel,
+    )
+    st.map(
+        "TCombobox",
+        fieldbackground=[("readonly", panel)],
+        foreground=[("readonly", text)],
+        selectbackground=[("readonly", panel)],
+        selectforeground=[("readonly", text)],
+        background=[("active", hover)],
+        bordercolor=[("focus", accent)],
+    )
     for kind in ("TCheckbutton", "TRadiobutton"):
         st.configure(
             kind,

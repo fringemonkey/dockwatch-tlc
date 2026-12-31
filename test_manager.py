@@ -433,3 +433,161 @@ class TestBackups(unittest.TestCase):
         for invalid in ([], False, 0, [True], [-1], [8], "0", [0.0]):
             with self.subTest(invalid=invalid), self.assertRaises(Problem):
                 archives(dict(self.settings, slots=invalid))
+
+
+class TestSecondCopy(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name) / "OneDrive"
+        self.base.mkdir()
+        self.settings = dict(
+            fixture(Path(tmp.name)), cloud=str(self.base), keep=2
+        )
+        self.a, self.rot = archives(self.settings)
+        self.m = self.a.mirror
+        self.f = sorted(self.a.live.rglob("*.sav"))[0]
+        for p in (
+            patch("safekeep.game_running", return_value=False),
+            patch("safekeep.time.sleep"),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def snap(self, content, title=""):
+        self.f.write_bytes(content)
+        return self.a.capture(title=title)["id"]
+
+    def copied(self):
+        return sorted(p.stem for p in (self.m.root / "snapshots").glob("*.json"))
+
+    def objects(self):
+        return {p.name for p in (self.m.root / "objects").iterdir()}
+
+    def reopened(self):
+        return Archive(self.a.live, self.m.root)
+
+    def test_off_by_default_and_old_settings(self):
+        old = {k: v for k, v in self.settings.items() if k not in ("cloud", "keep")}
+        self.assertIsNone(archives(old)[0].mirror)
+        self.assertIsNone(archives(dict(old, cloud=""))[0].mirror)
+        self.assertEqual(archives(dict(old, cloud=str(self.base)))[0].mirror.keep, 10)
+        self.assertEqual(list(self.base.iterdir()), [])
+
+    def test_newest_plus_milestones_and_recovery(self):
+        first = self.snap(b"one", "First trip")
+        dropped = self.snap(b"two")
+        self.assertEqual(self.m.sync(), "")
+        self.assertEqual(self.copied(), [first, dropped])
+        gone = {f["sha256"] for f in self.a.read(dropped)["files"]}
+        third, fourth = self.snap(b"three"), self.snap(b"four")
+        self.assertEqual(self.m.sync(), "")
+        self.assertEqual(self.copied(), [first, third, fourth])
+        refs = {
+            f["sha256"] for k in self.copied() for f in self.a.read(k)["files"]
+        }
+        self.assertEqual(self.objects(), refs)
+        self.assertTrue(gone - refs)
+        self.assertEqual(len(self.a.keys()), 4)
+        self.a.verify(dropped)
+        self.assertFalse(list(self.m.root.rglob("*.tmp")))
+        copy = self.reopened()
+        for key in self.copied():
+            copy.verify(key)
+        out = copy.stage(first) / "SaveGames" / self.f.relative_to(self.a.live)
+        self.assertEqual(out.read_bytes(), b"one")
+
+    def test_zero_copies_everything(self):
+        self.m.keep = 0
+        keys = [self.snap(bytes([n])) for n in range(4)]
+        self.assertEqual(self.m.sync(), "")
+        self.assertEqual(self.copied(), keys)
+
+    def test_rotations_never_crowd_out_current_saves(self):
+        live = self.snap(b"live")
+        self.rot.live.mkdir()
+        f = self.rot.live / "123_2_2026-01-02_03_04_05.sav"
+        for n in range(3):
+            f.write_bytes(bytes([n]))
+            self.rot.capture()
+        self.assertEqual(self.m.sync(), "")
+        self.assertEqual(len(self.copied()), 3)
+        self.assertIn(live, self.copied())
+
+    def test_lost_local_archive_never_empties_the_copy(self):
+        import shutil
+
+        old = [self.snap(b"one"), self.snap(b"two")]
+        self.assertEqual(self.m.sync(), "")
+        shutil.rmtree(self.a.root)
+        for n in range(3):
+            self.snap(bytes([n]))
+        self.assertEqual(self.m.sync(), "")
+        self.assertTrue(set(old) <= set(self.copied()))
+        for key in self.copied():
+            self.reopened().verify(key)
+
+    def test_unavailable_folder_warns_without_creating_it(self):
+        self.base.rmdir()
+        a = archives(self.settings)[0]
+        self.assertTrue(a.capture()["id"])
+        self.assertIn("unavailable", a.mirror.sync())
+        self.assertFalse(self.base.exists())
+        self.base.mkdir()
+        self.assertIn("unavailable", a.mirror.sync())  # Waits before retrying.
+        a.mirror.next_check = 0
+        self.assertEqual(a.mirror.sync(), "")
+
+    def test_damaged_object_not_copied_and_nothing_removed(self):
+        first, second = self.snap(b"one"), self.snap(b"two")
+        self.assertEqual(self.m.sync(), "")
+        bad = self.snap(b"six")
+        name = next(
+            f["sha256"] for f in self.a.read(bad)["files"] if f["bytes"] == 3
+        )
+        (self.a.objects / name).write_bytes(b"xxx")
+        self.assertIn("verification failed", self.m.sync())
+        self.assertEqual(self.copied(), [first, second])
+        self.assertNotIn(name, self.objects())
+
+    def test_full_folder_and_missing_object_repair(self):
+        key = self.snap(b"one")
+        with patch("mirror.shutil.disk_usage") as usage:
+            usage.return_value.free = 0
+            self.assertIn("Not enough free space", self.m.sync())
+        self.assertEqual(self.copied(), [])
+        self.m.next_check = 0
+        self.assertEqual(self.m.sync(), "")
+        next((self.m.root / "objects").iterdir()).unlink()
+        self.m.next_check = 0
+        self.assertEqual(self.m.sync(), "")
+        self.reopened().verify(key)
+
+    def test_unreadable_cloud_record_keeps_objects(self):
+        self.snap(b"one")
+        self.assertEqual(self.m.sync(), "")
+        before = self.objects()
+        (self.m.root / "snapshots" / "20200101-000000-abcdefabcdef.json").write_text("{")
+        self.snap(b"two"), self.snap(b"three")
+        self.assertEqual(self.m.sync(), "")
+        self.assertTrue(before <= self.objects())
+
+    def test_backup_reports_failure_but_keeps_local(self):
+        from types import SimpleNamespace
+
+        ui = SimpleNamespace(pair=(self.a, self.rot), run=lambda task, auto: task())
+        with patch.object(self.m, "_sync", side_effect=OSError("offline")):
+            Manager.backup(ui)
+        self.assertIn("Second copy failed", self.a.warnings[-1])
+        self.assertEqual(len(self.a.keys()), 1)
+
+    def test_invalid_settings(self):
+        for change in (
+            dict(keep="many"),
+            dict(keep=-1),
+            dict(cloud="relative"),
+            dict(cloud=str(self.a.live)),
+            dict(cloud=str(self.a.root)),
+        ):
+            with self.subTest(change=change), self.assertRaises(Problem):
+                archives(dict(self.settings, **change))
