@@ -94,7 +94,7 @@ def archives(settings, strict=True):
     if settings.get("online"):
         try:
             pair[0].online = online.Online(
-                pair[0], settings["online"]["invite"], settings["online"]["files"]
+                pair[0], settings["online"]["code"], settings["online"]["files"]
             )
         except (Problem, KeyError, TypeError) as e:
             if strict:
@@ -932,18 +932,23 @@ class Manager:
 
         label(
             "Keep up to three saves on a server run by someone you know. Off unless they "
-            "gave you an invite. Each changed save is sent once a day after TLC closes. "
+            "gave you a code. Each changed save is sent once a day after TLC closes. "
             "The person running the server can open these saves, and they include your Steam ID."
         )
-        label("Invite")
-        invite = tk.StringVar(value=saved.get("invite") or "")
-        ttk.Entry(t, textvariable=invite, width=64, show="•").grid(
+        label("Paste your code")
+        code = tk.StringVar(value=saved.get("code") or "")
+        ttk.Entry(t, textvariable=code, width=64, show="•").grid(
             columnspan=2, sticky="ew", padx=16
         )
         label("Saves to keep online")
         NONE = "None"
         current = archive.current()
-        worlds = [f["path"] for f in current["files"] if slot(f["path"])] if current else []
+        worlds = [f for f in current["files"] if slot(f["path"])] if current else []
+        worlds.sort(key=lambda f: f["modified_ns"], reverse=True)
+        worlds = [f["path"] for f in worlds]
+        if not saved:
+            # Ready to go: the most recently played saves. The user can change them.
+            chosen = worlds[: online.FILES]
         names = {f"{slot(p)}  •  {p}": p for p in dict.fromkeys(chosen + worlds) if slot(p)}
         labels = {p: n for n, p in names.items()}
         picks = []
@@ -986,7 +991,7 @@ class Manager:
             self.run(task)
 
         def client():
-            return online.Online(archive, invite.get())
+            return online.Online(archive, code.get())
 
         def show():
             def done(result):
@@ -1029,10 +1034,10 @@ class Manager:
             try:
                 cfg = dict(self.config)
                 cfg.pop("online", None)
-                if invite.get().strip():
+                if code.get().strip():
                     files = [names[v.get()] for v in picks if v.get() != NONE]
                     cfg["online"] = dict(
-                        invite=invite.get().strip(), files=list(dict.fromkeys(files))
+                        code=code.get().strip(), files=list(dict.fromkeys(files))
                     )
                     online.Online(archive, **cfg["online"])
                 atomic_json(CONFIG, cfg)

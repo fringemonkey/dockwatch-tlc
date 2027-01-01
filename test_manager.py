@@ -825,8 +825,15 @@ class TestSecondCopy(unittest.TestCase):
                 archives(dict(self.settings, **change))
 
 
+def online_code(host, client="a" * 32 + ".access", secret="s3cret"):
+    import base64
+    import hashlib
+
+    text = f"{host} {client} {secret}".encode()
+    return base64.b32encode(hashlib.sha256(text).digest()[:4] + text).decode().rstrip("=")
+
+
 class TestOnlineCopy(unittest.TestCase):
-    TOKEN = "t" * 43
 
     def setUp(self):
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -859,7 +866,7 @@ class TestOnlineCopy(unittest.TestCase):
 
                 body = self.rfile.read(int(self.headers["Content-Length"]))
                 path = unquote(self.headers["X-Save-Path"])
-                test.calls.append((path, self.headers["Authorization"]))
+                test.calls.append((path, self.headers["CF-Access-Client-Secret"]))
                 if test.reply:
                     return self.answer(*test.reply)
                 key = hashlib.sha256(path.encode()).hexdigest()[:16]
@@ -869,7 +876,7 @@ class TestOnlineCopy(unittest.TestCase):
                 self.answer(201, b"{}")
 
             def do_GET(self):
-                test.calls.append((self.path, self.headers["Authorization"]))
+                test.calls.append((self.path, self.headers["CF-Access-Client-Secret"]))
                 if test.reply:
                     return self.answer(*test.reply)
                 parts = self.path.split("/")
@@ -882,9 +889,10 @@ class TestOnlineCopy(unittest.TestCase):
         Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
-        self.invite = f"http://127.0.0.1:{server.server_port}/#{self.TOKEN}"
+        self.address = f"127.0.0.1:{server.server_port}"
+        self.code = online_code(self.address)
         self.state = Path(tmp.name) / "online.json"
-        self.o = online.Online(self.a, self.invite, self.saves[:1], self.state)
+        self.o = online.Online(self.a, self.code, self.saves[:1], self.state)
         for p in (
             patch("safekeep.game_running", return_value=False),
             patch("safekeep.time.sleep"),
@@ -896,26 +904,32 @@ class TestOnlineCopy(unittest.TestCase):
         (self.a.live / self.saves[0]).write_bytes(content)
         return self.a.capture()
 
-    def test_off_without_invite(self):
+    def test_off_without_code(self):
         self.assertIsNone(self.a.online)
-        for bad in ("x", 5, dict(invite="https://x/", files=[]), dict(invite=None, files=None)):
+        for bad in ("x", 5, dict(code="ABC", files=[]), dict(code=None, files=None)):
             with self.subTest(bad=bad):
                 a = archives(dict(self.settings, online=bad), strict=False)[0]
                 self.assertIn("not running", a.online.sync(a.capture()))
 
-    def test_invites_and_choices(self):
-        good = "https://example.com/#" + self.TOKEN
+    def test_codes_and_choices(self):
+        good = online_code("example.com")
         self.assertEqual(online.Online(self.a, good).server, "https://example.com/v1/saves")
         for bad in (
-            "http://example.com/#" + self.TOKEN,
-            "https://u@example.com/#" + self.TOKEN,
-            "https://example.com/#short",
-            "https:///#" + self.TOKEN,
+            good[:-3],
+            good[3:],
+            good[:20] + ("A" if good[20] != "A" else "B") + good[21:],
+            online_code("example.com/path"),
+            online_code("u@example.com"),
+            online_code("example.com:80"),
+            online_code("example.com", secret="a\r\nX:y"),
+            "hello",
             "",
             None,
         ):
             with self.subTest(bad=bad), self.assertRaises(Problem):
                 online.Online(self.a, bad)
+        messy = " " + good[:30].lower() + "\n" + good[30:60] + "-" + good[60:] + " "
+        self.assertEqual(online.Online(self.a, messy).secret, "s3cret")
         for files in (["Account.sav"], [f"1_{n}.sav" for n in range(4)], "1_0.sav", [5]):
             with self.subTest(files=files), self.assertRaises(Problem):
                 online.Online(self.a, good, files)
@@ -925,9 +939,9 @@ class TestOnlineCopy(unittest.TestCase):
             first = self.snap(b"one")
             self.assertEqual(self.o.sync(first), "")
             self.assertEqual(self.o.sync(self.snap(b"two"), force=True), "")
-            self.assertEqual(self.calls, [(self.saves[0], "Bearer " + self.TOKEN)])
+            self.assertEqual(self.calls, [(self.saves[0], "s3cret")])
             day.return_value = "2026-12-31"
-            again = online.Online(self.a, self.invite, self.saves[:1], self.state)
+            again = online.Online(self.a, self.code, self.saves[:1], self.state)
             two = self.a.current()
             self.assertEqual(again.sync(two), "")
             day.return_value = "2027-01-01"
@@ -944,17 +958,22 @@ class TestOnlineCopy(unittest.TestCase):
         self.assertEqual(len(self.calls), 1)
         self.assertEqual(self.o.sync(data, force=True), "")
         self.a.verify(data["id"])
-        gone = online.Online(self.a, "http://127.0.0.1:9/#" + self.TOKEN, self.saves[:1], self.state)
+        gone = online.Online(self.a, online_code("127.0.0.1:9"), self.saves[:1], self.state)
         with patch("online.TIMEOUT", 3):
             text = gone.sync(data)
         self.assertIn("Cannot reach", text)
-        self.assertNotIn(self.TOKEN, text)
+        self.assertNotIn("s3cret", text)
 
     def test_code_never_follows_a_redirect(self):
-        self.reply = (302, b"", [("Location", self.invite.split("#")[0] + "elsewhere")])
+        self.reply = (302, b"", [("Location", f"http://{self.address}/elsewhere")])
         with self.assertRaises(Problem):
             self.o.list()
         self.assertEqual([p for p, _ in self.calls], ["/v1/saves"])
+
+    def test_access_refusal_is_explained(self):
+        data = self.snap(b"one")
+        self.reply = (403, b"<html>Forbidden</html>")
+        self.assertIn("Ask for a new one", self.o.sync(data))
 
     def test_game_start_stops_sending_quietly(self):
         from safekeep import GameActive

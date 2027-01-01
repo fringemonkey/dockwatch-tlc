@@ -5,14 +5,14 @@ Windows x64 · 0.1.0 beta 8 · Unofficial community utility for The Last Caretak
 
 Dockwatch backs up your local saves after you close the game. You can name milestones, verify backups and recover a copy without overwriting your current game.
 
-## New in Beta 8: an online copy, by invite
+## New in Beta 8: an online copy, by code
 
-If someone you know runs a Dockwatch server, they can send you an invite. Choose **Online copy**, paste it and pick up to three saves. Without an invite this stays off and Dockwatch never connects to the internet.
+If someone you know runs a Dockwatch server, they can give you a code. Choose **Online copy**, paste the code and save. Dockwatch picks your three most recently played saves, and you can change them. Without a code this stays off and Dockwatch never connects to the internet.
 
 - After TLC closes, Dockwatch sends each chosen save if it changed, at most once per day (UTC). Later changes that day go the next day Dockwatch runs.
 - Copies are kept for 14 days. The newest copy of each save stays longer.
 - **The person running the server can open your saves, and they include your Steam ID.** Ask them if you want your copies deleted.
-- Your invite works like a password. It is stored unencrypted in settings.json, so never share that file.
+- Your code works like a password. It is stored unencrypted in settings.json, so never share that file.
 - To get a save back, choose **Online copy**, **Show online copies**, then **Download selected**. Dockwatch verifies it and puts it in a new Recovery folder. It never installs a save.
 
 This is an extra copy. Keep your local backups.

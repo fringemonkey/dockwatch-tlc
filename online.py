@@ -1,11 +1,12 @@
-"""Optional daily copy of a few saves to an invited server. Nothing here runs without an invite."""
+"""Optional daily copy of a few saves to a private server. Nothing here runs without a code."""
 
 from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+import base64
 import json
 import os
 import re
@@ -29,7 +30,8 @@ FILES = 3
 MAX_FILE = 48 * 1024**2
 RETRY = 3600
 TIMEOUT = 60
-TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
+HOST = re.compile(r"[a-z0-9-]+(\.[a-z0-9-]+)+")
+LOCAL = re.compile(r"127\.0\.0\.1:\d+")
 
 
 class Unreachable(Problem):
@@ -38,11 +40,29 @@ class Unreachable(Problem):
 
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args):
-        return None  # Never carry the invite code to another address.
+        return None  # Never carry the code to another address.
 
 
 def today():
     return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def decode(code):
+    """One pasted code holds the server, a Cloudflare Access ID and its secret."""
+    try:
+        text = re.sub(r"[\s-]", "", code).upper()
+        raw = base64.b32decode(text + "=" * (-len(text) % 8))
+        if sha256(raw[4:]).digest()[:4] != raw[:4]:
+            raise ValueError
+        host, client, secret = raw[4:].decode("ascii").split(" ")
+    except (AttributeError, TypeError, ValueError):
+        raise Problem("This code is incomplete. Copy and paste all of it.") from None
+    if not (HOST.fullmatch(host) or LOCAL.fullmatch(host)) or not all(
+        re.fullmatch(r"[!-~]+", v) for v in (client, secret)
+    ):
+        raise Problem("This code is not valid.")
+    scheme = "http" if LOCAL.fullmatch(host) else "https"
+    return f"{scheme}://{host}/v1/saves", client, secret
 
 
 class Broken:
@@ -58,18 +78,9 @@ class Broken:
 
 
 class Online:
-    def __init__(self, archive, invite, files=(), state=None):
+    def __init__(self, archive, code, files=(), state=None):
         self.archive = archive
-        try:
-            url = urlsplit(invite.strip())
-            local = url.scheme == "http" and url.hostname == "127.0.0.1"
-            good = (url.scheme == "https" and url.hostname) or local
-            self.server = f"{url.scheme}://{url.netloc}/v1/saves"
-        except (AttributeError, TypeError, ValueError):
-            good = False
-        if not good or "@" in url.netloc or not TOKEN.fullmatch(url.fragment):
-            raise Problem("Paste the whole invite, starting with https.")
-        self.token = url.fragment
+        self.server, self.client, self.secret = decode(code)
         if (
             not isinstance(files, (list, tuple))
             or len(files) > FILES
@@ -78,12 +89,13 @@ class Online:
             raise Problem(f"Choose up to {FILES} saves for the online copy.")
         self.files = list(dict.fromkeys(files))
         self.state = Path(state or HERE / "online.json")
-        self.owner = sha256(invite.strip().encode()).hexdigest()
+        self.owner = sha256(f"{self.server} {self.client}".encode()).hexdigest()
         self.next_check = 0
         self.failure = self.status = ""
 
     def _open(self, request):
-        request.add_header("Authorization", "Bearer " + self.token)
+        request.add_header("CF-Access-Client-Id", self.client)
+        request.add_header("CF-Access-Client-Secret", self.secret)
         request.add_header("User-Agent", "Dockwatch-TLC")
         try:
             return build_opener(NoRedirect).open(request, timeout=TIMEOUT)
@@ -92,7 +104,12 @@ class Online:
                 try:
                     text = json.loads(e.read(2000))["error"]
                 except (OSError, ValueError, KeyError, TypeError):
-                    text = f"The online server answered with error {e.code}."
+                    # Cloudflare Access turns unknown codes away with its own page.
+                    text = (
+                        "This code is not active. Ask for a new one."
+                        if e.code in (302, 401, 403)
+                        else f"The online server answered with error {e.code}."
+                    )
             raise Problem(str(text)[:200]) from None
         except (URLError, OSError) as e:
             raise Unreachable("Cannot reach the online server.") from e
