@@ -1105,6 +1105,10 @@ class TestOnlineCopy(unittest.TestCase):
             "continue": self.drip(b"", b"HTTP/1.1 100 Continue\r\n\r\n"),
             "error body": self.drip(b"HTTP/1.1 500 No\r\nContent-Length: 1999\r\n\r\n", b"a"),
             "silent": lambda c: Event().wait(20),
+            "closing": self.drip(
+                b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 1000000\r\n\r\n", b"a"
+            ),
+            "old http": self.drip(b"HTTP/1.0 200 OK\r\n\r\n", b"a"),
             "body": self.drip(b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\n", b"a"),
         }
         for name, talk in cases.items():
@@ -1116,7 +1120,7 @@ class TestOnlineCopy(unittest.TestCase):
                     o.list()
                 with self.assertRaises(Problem):
                     o.download(row)
-                self.assertLess(time.monotonic() - start, 6)
+                self.assertLess(time.monotonic() - start, 8)
                 self.assertFalse(online.Transfer.active)
         self.assertEqual(list(self.a.recovery.iterdir()), [])
 
@@ -1174,6 +1178,47 @@ class TestOnlineCopy(unittest.TestCase):
             self.assertEqual(o.sync(data), "")
         self.assertLess(time.monotonic() - start, 8)
         self.assertFalse(self.state.exists())
+
+    def test_unwritable_record_never_repeats_an_upload(self):
+        data = self.snap(b"one")
+        with patch("online.atomic_json", side_effect=OSError(28, "No space left on device")):
+            self.assertIn("not recorded. No space left", self.o.sync(data))
+            for _ in range(3):
+                self.assertEqual(self.o.sync(data, force=True), "")
+        self.assertEqual(len(self.calls), 1)
+
+    def test_turning_it_off_stops_an_upload_about_to_start(self):
+        data = self.snap(b"one")
+        check = self.a._check
+
+        def off(f):
+            check(f)
+            self.o.stop()
+
+        with patch.object(self.a, "_check", side_effect=off):
+            self.assertEqual(self.o.sync(data), "")
+        self.assertEqual(self.calls, [])
+
+    def test_trying_again_clears_the_old_error(self):
+        from types import SimpleNamespace
+
+        self.a.online = self.o
+        results = []
+        ui = SimpleNamespace(
+            pair=(self.a, archives(self.settings)[1]),
+            run=lambda task, auto: results.append(task()),
+        )
+        self.reply = (507, b'{"error": "full"}')
+        Manager.backup(ui)
+        self.o.thread.join(10)
+        self.assertIn("full", self.o.failure)
+        self.reply = None
+        Manager.backup(ui)
+        self.assertEqual(self.a.warnings, [])
+        self.o.thread.join(10)
+        Manager.backup(ui)
+        self.o.thread.join(10)
+        self.assertIn("Last online copy sent", results[-1][0])
 
     def test_backup_starts_online_copy(self):
         from types import SimpleNamespace

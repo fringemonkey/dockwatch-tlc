@@ -94,7 +94,7 @@ class Transfer:
         self.owner, self.uploading = owner, uploading
         self.end = time.monotonic() + seconds
         self.done, self.cut = threading.Event(), threading.Event()
-        self.conn = self.why = None
+        self.conn = self.sock = self.why = None
 
     def __enter__(self):
         Transfer.active.add(self)
@@ -122,7 +122,7 @@ class Transfer:
                     self.why = self.why or e
                 except Problem:
                     pass
-            sock = self.conn and self.conn.sock
+            sock = self.sock or (self.conn and self.conn.sock)
             if self.why and sock:
                 # Shutdown alone does not wake a wait on Windows. Closing the handle does.
                 try:
@@ -175,6 +175,7 @@ class Online:
         self.state = Path(state or HERE / "online.json")
         self.owner = sha256(f"{self.server} {self.client}".encode()).hexdigest()
         self.waiting = {}
+        self.recent = {}
         self.stopping = False
         self.thread = None
         self.failure = self.sent_at = ""
@@ -189,6 +190,8 @@ class Online:
         """Send in the background. Local backups never wait for the network."""
         if self.stopping or (self.thread and self.thread.is_alive()):
             return
+        if force:
+            self.failure = ""  # Trying again. An old error would be misleading.
         self.thread = threading.Thread(target=self.sync, args=(data, force), daemon=True)
         self.thread.start()
 
@@ -203,6 +206,8 @@ class Online:
         scheme, _, host, root = self.server.split("/", 3)
         with Transfer(self, seconds or QUICK, uploading=body is not None) as t:
             try:
+                if self.stopping:
+                    raise Stopped("Stopped.")
                 if scheme == "https:":
                     t.conn = HTTPSConnection(
                         host, timeout=TIMEOUT, context=ssl.create_default_context()
@@ -224,6 +229,8 @@ class Online:
                 except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                     pass  # A refusal can arrive before the whole save is sent.
                 # http.client never follows redirects, so the code stays with this host.
+                # It also forgets its socket on "Connection: close", so keep our own.
+                t.sock = t.conn.sock
                 reply = t.conn.getresponse()
                 if reply.status not in (200, 201):
                     raise Problem(self._refusal(reply))
@@ -265,7 +272,7 @@ class Online:
 
     def _sync(self, data, force):
         rows = {f["path"]: f for f in data["files"]}
-        sent, day, problems = self._sent(), today(), []
+        sent, day, problems = {**self._sent(), **self.recent}, today(), []
         for path in self.files:
             f = rows.get(path)
             if not f:
@@ -297,9 +304,13 @@ class Online:
                 self.waiting[path] = later
                 continue
             self.waiting.pop(path, None)
-            sent[path] = dict(sha256=f["sha256"], day=day)
-            atomic_json(self.state, dict(owner=self.owner, files=sent))
+            # Remembered here too, so a full disk cannot cause the same upload again.
+            sent[path] = self.recent[path] = dict(sha256=f["sha256"], day=day)
             self.sent_at = time.strftime("%b %d %H:%M")
+            try:
+                atomic_json(self.state, dict(owner=self.owner, files=sent))
+            except OSError as e:
+                problems.append(f"{slot(path)} was sent but not recorded. {e.strerror}")
         return list(dict.fromkeys(problems))
 
     def _send(self, f):
@@ -327,7 +338,7 @@ class Online:
             raise Problem("The online server did not confirm this save.")
 
     def list(self):
-        """Online copies, newest first. Server text is checked before any use."""
+        """Online copies, newest first. Each row is checked before any use."""
         with self._call("GET") as reply:
             text = reply.read(4 * 1024**2)
         try:

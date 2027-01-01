@@ -812,11 +812,12 @@ class Manager:
                 else:
                     copied = "   •   Second copy checked " + live.mirror.checked
             if live.online and data and not started:
+                status = live.online.status  # Before this check starts and hides it.
                 live.online.start(data, force=not auto)
                 if live.online.failure:
                     live.warnings.append(live.online.failure)
-                if live.online.status:
-                    copied += "   •   " + live.online.status
+                if status:
+                    copied += "   •   " + status
             if auto:
                 return (
                     live.state

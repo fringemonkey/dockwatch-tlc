@@ -12,7 +12,7 @@ If someone you know runs a Dockwatch server, they can give you your own code. Wi
 1. Make your first backup with **Back up now**.
 2. Choose **Online copy** and paste the code. Dockwatch suggests your three most recently changed save files. An autosave counts as one. Change them if you like, then save.
 
-- After TLC closes, Dockwatch sends each chosen save that changed, at most once per day (UTC). Later changes that day go the next day Dockwatch runs. Saves over 48 MiB are not sent, and the server takes three different saves a day.
+- After TLC closes, Dockwatch sends each chosen save that changed, at most once per day (UTC). Later changes that day go the next day Dockwatch runs. Saves over 48 MiB are not sent, and the first server takes three different saves a day.
 - It runs in the background, so a slow connection does not hold up local backups. It stops if TLC starts. After a problem, Dockwatch warns you and tries that save again about an hour later, or when you click **Back up now**.
 - The person running the server decides how long copies are kept. The first server keeps 14 days, and the newest copy of each save longer.
 - **They can open your saves, which include your Steam ID.** The first server stores them on Cloudflare. Ask for your copies to be deleted if you want them gone.
