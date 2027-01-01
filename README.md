@@ -15,11 +15,11 @@ Dockwatch copies files into the folder. Your sync app does the uploading, and Do
 
 By default the copy holds the newest 10 snapshots plus every milestone. Change the number in Settings, or use 0 for everything. Rotation snapshots count toward the number, and the newest snapshot of your current saves is always included. Before removing an older snapshot from the second copy, Dockwatch checks that the local one is intact. If it is damaged, the second copy stays and you get a warning. Local snapshots are never removed. Turning the copy off or changing its folder leaves the old copy in place.
 
-A full set of saves can exceed 100 MB, so check your cloud plan's free space. Files also take space on your PC unless your sync app keeps them online only. If a copy fails, Dockwatch warns you, keeps the local backup and tries again about five minutes later while TLC is closed, or when you click Back up now. Copying pauses when the folder's drive is low on space: below 7 GiB on the same drive as your archive, or 1 GiB on another drive.
+A full set of saves can exceed 100 MB, so check your cloud plan's free space. Files also take space on your PC unless your sync app keeps them online only. If a copy fails, Dockwatch warns you, keeps the local backup and tries again about five minutes later while TLC is closed, or when you click Back up now. A full drive never removes the snapshots already in the copy to fit a new one. Copying pauses when the folder's drive is low on space: below 7 GiB on the same drive as your archive, or 1 GiB on another drive.
 
 Dockwatch checks each file as it copies it. After that it only checks that the files are there and the right size, about every 30 minutes, because reading them could download everything your sync app keeps online only.
 
-To recover on another PC, download the whole folder at `Dockwatch\<PC name>\Dockwatch Backups` to a local drive. In Settings, choose the folder that contains Dockwatch Backups, then verify a snapshot. Keep the original download or cloud copy untouched: once you choose a folder, automatic backups of that PC's saves go into it too.
+To recover on another PC, download the whole folder at `Dockwatch\<PC name>\Dockwatch Backups` to a local drive. In Settings, choose the folder that contains Dockwatch Backups, then verify a snapshot. Keep the cloud copy, or a spare copy of the download, untouched: once you choose a folder, automatic backups of that PC's saves go into it too.
 
 ## Slots and appearance
 

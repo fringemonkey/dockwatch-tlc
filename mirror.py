@@ -136,20 +136,30 @@ class Mirror:
             folder.mkdir(parents=True, exist_ok=True)
             for p in folder.glob(".*.tmp"):
                 # Left by a crash or power cut.
-                if LEFTOVER.fullmatch(p.name) and time.time() - p.stat().st_mtime > 3600:
-                    p.unlink()
+                try:
+                    age = time.time() - p.stat().st_mtime
+                    if LEFTOVER.fullmatch(p.name) and age > 3600:
+                        p.unlink()
+                except OSError:
+                    continue
         wanted = self.wanted(rows)
         try:
             damaged = self._copy_all(rows, wanted)
         except Full:
             # Trimming may make room, such as after choosing a smaller number.
-            self._prune(rows, wanted)
+            # Count only what is already there, so a full drive never empties it.
+            have = {
+                k: r
+                for k, r in rows.items()
+                if (self.root / "snapshots" / (k + ".json")).is_file()
+            }
+            self._prune(rows, list(dict.fromkeys(wanted + self.wanted(have))))
             damaged = self._copy_all(rows, wanted)
         if not damaged:
             damaged = self._prune(rows, wanted)
         if damaged:
             raise Problem(
-                "Damaged in the local archive, verify these snapshots: "
+                "Could not finish these snapshots. Verify them in the local archive: "
                 + "; ".join(damaged)
             )
 
@@ -170,6 +180,9 @@ class Mirror:
                 current = json.loads(record.read_text(encoding="utf8")) == rows[key]
             except (FileNotFoundError, ValueError):
                 current = False
+            except OSError:
+                damaged.append(key + " cannot read its second copy")
+                continue
             if not current:
                 atomic_json(record, rows[key])
         return damaged

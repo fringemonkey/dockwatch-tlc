@@ -647,6 +647,51 @@ class TestSecondCopy(unittest.TestCase):
         self.assertEqual(self.copied(), [new])
         self.assertEqual(len(self.a.keys()), len(keys) + 1)
 
+    def test_full_drive_never_empties_the_copy(self):
+        for keep in (1, 2):
+            with self.subTest(keep=keep):
+                self.m.keep = keep
+                for n in range(keep):
+                    self.snap(bytes([keep, n]))
+                self.assertEqual(self.m.sync(force=True), "")
+                before = self.copied()
+                self.assertEqual(len(before), keep)
+                for n in range(3):
+                    self.snap(bytes([keep, n, 9]))
+                    with patch("mirror.shutil.disk_usage") as usage:
+                        usage.return_value.free = 0
+                        self.assertIn("Not enough free", self.m.sync(force=True))
+                    self.assertEqual(self.copied(), before)
+                for key in before:
+                    self.reopened().verify(key)
+
+    def test_full_drive_still_honors_a_smaller_number(self):
+        self.m.keep = 0
+        keys = [self.snap(bytes([n]) * 9) for n in range(4)]
+        self.assertEqual(self.m.sync(), "")
+        self.m.keep = 2
+        self.snap(b"new")
+        with patch("mirror.shutil.disk_usage") as usage:
+            usage.return_value.free = 0
+            self.assertIn("Not enough free", self.m.sync())
+        self.assertEqual(self.copied(), keys[-2:])
+
+    def test_unreadable_second_copy_never_blocks_others(self):
+        old, locked = self.snap(b"old"), self.snap(b"locked")
+        self.m.keep = 1
+        self.assertEqual(self.m.sync(), "")
+        self.m.keep = 0
+        original = Path.read_text
+
+        def read(path, *args, **kw):
+            if path == self.m.root / "snapshots" / (locked + ".json"):
+                raise PermissionError(13, "denied")
+            return original(path, *args, **kw)
+
+        with patch.object(Path, "read_text", read):
+            self.assertIn(locked, self.m.sync(force=True))
+        self.assertEqual(self.copied(), [old, locked])
+
     def test_leaves_room_for_local_backups(self):
         self.snap(b"one")
         with patch("mirror.shutil.disk_usage") as usage:
