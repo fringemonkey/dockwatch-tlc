@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 from unittest.mock import patch
 
+import mirror
 from app import Manager, archives, fixture
 from threading import Event
 from safekeep import Archive, Problem, atomic_json, slot, entry_id
@@ -541,12 +542,12 @@ class TestSecondCopy(unittest.TestCase):
     def test_damaged_object_not_copied_and_nothing_removed(self):
         first, second = self.snap(b"one"), self.snap(b"two")
         self.assertEqual(self.m.sync(), "")
-        bad = self.snap(b"six")
+        bad = self.snap(b"sixth")
         name = next(
-            f["sha256"] for f in self.a.read(bad)["files"] if f["bytes"] == 3
+            f["sha256"] for f in self.a.read(bad)["files"] if f["bytes"] == 5
         )
-        (self.a.objects / name).write_bytes(b"xxx")
-        self.assertIn("verification failed", self.m.sync())
+        (self.a.objects / name).write_bytes(b"xxxxx")
+        self.assertIn("failed verification", self.m.sync())
         self.assertEqual(self.copied(), [first, second])
         self.assertNotIn(name, self.objects())
 
@@ -578,8 +579,115 @@ class TestSecondCopy(unittest.TestCase):
         ui = SimpleNamespace(pair=(self.a, self.rot), run=lambda task, auto: task())
         with patch.object(self.m, "_sync", side_effect=OSError("offline")):
             Manager.backup(ui)
-        self.assertIn("Second copy failed", self.a.warnings[-1])
+        self.assertIn("Second copy incomplete", self.a.warnings[-1])
         self.assertEqual(len(self.a.keys()), 1)
+
+    def local_object(self, key, size):
+        return next(
+            self.a.objects / f["sha256"]
+            for f in self.a.read(key)["files"]
+            if f["bytes"] == size
+        )
+
+    def test_trimming_keeps_the_last_good_copy(self):
+        for damage in ("rot", "empty", "missing"):
+            with self.subTest(damage=damage):
+                key = self.snap(("precious " + damage).encode())
+                self.m.sync(force=True)  # Still warns about earlier damage.
+                self.assertIn(key, self.copied())
+                obj = self.local_object(key, len("precious " + damage))
+                if damage == "missing":
+                    obj.unlink()
+                else:
+                    obj.write_bytes(b"X" * obj.stat().st_size if damage == "rot" else b"")
+                self.snap(b"1" + damage.encode())
+                self.snap(b"2" + damage.encode())
+                self.assertIn(key, self.m.sync(force=True))
+                self.assertIn(key, self.copied())
+                self.reopened().verify(key)
+                with self.assertRaises(Problem):
+                    self.a.verify(key)
+
+    def test_missing_local_object_never_blocks_other_snapshots(self):
+        self.m.keep = 0
+        first = self.snap(b"first", "Trip")
+        bad, last = self.snap(b"broken"), self.snap(b"last")
+        self.local_object(bad, 6).unlink()
+        self.assertIn(bad, self.m.sync())
+        self.assertEqual(self.copied(), [first, last])
+
+    def test_deleted_folder_and_blank_record_are_repaired(self):
+        import shutil
+
+        key = self.snap(b"one")
+        self.assertEqual(self.m.sync(), "")
+        shutil.rmtree(self.base / "Dockwatch")
+        self.assertEqual(self.m.sync(), "")
+        self.reopened().verify(key)
+        (self.m.root / "snapshots" / (key + ".json")).write_bytes(b"")
+        self.assertEqual(self.m.sync(force=True), "")
+        self.reopened().verify(key)
+
+    def test_smaller_number_frees_a_full_folder(self):
+        self.m.keep = 0
+        keys = [self.snap(bytes([n]) * 9) for n in range(4)]
+        self.assertEqual(self.m.sync(), "")
+        self.m.keep = 1
+        new = self.snap(b"new")
+        real, calls = self.m._copy_all, []
+
+        def full_once(*args):
+            calls.append(1)
+            if len(calls) == 1:
+                raise mirror.Full("full")
+            return real(*args)
+
+        with patch.object(self.m, "_copy_all", side_effect=full_once):
+            self.assertEqual(self.m.sync(), "")
+        self.assertEqual(self.copied(), [new])
+        self.assertEqual(len(self.a.keys()), len(keys) + 1)
+
+    def test_leaves_room_for_local_backups(self):
+        self.snap(b"one")
+        with patch("mirror.shutil.disk_usage") as usage:
+            usage.return_value.free = self.a.reserve + 1024**3
+            self.assertIn("Not enough free space", self.m.sync())
+
+    def test_old_temp_files_removed(self):
+        self.snap(b"one")
+        self.assertEqual(self.m.sync(), "")
+        old, fresh = (
+            self.m.root / "objects" / f".{c * 32}.tmp" for c in "ab"
+        )
+        old.write_bytes(b"x"), fresh.write_bytes(b"x")
+        os.utime(old, (1, 1))
+        self.assertEqual(self.m.sync(force=True), "")
+        self.assertFalse(old.exists())
+        self.assertTrue(fresh.exists())
+
+    def test_bad_saved_settings_never_stop_local_backups(self):
+        for change in (dict(keep=None), dict(cloud="relative"), dict(cloud=5)):
+            with self.subTest(change=change):
+                a = archives(dict(self.settings, **change), strict=False)[0]
+                self.assertTrue(a.capture()["id"])
+                self.assertIn("Check Settings", a.mirror.sync())
+
+    def test_locked_drive_never_breaks_folder_detection(self):
+        # Path.is_dir raises for a BitLocker-locked drive. Detection must not use it.
+        locked = OSError(22, "locked", None, -2144272384)
+        with patch("pathlib.Path.is_dir", side_effect=locked), patch(
+            "pathlib.Path.stat", side_effect=locked
+        ):
+            self.assertIsInstance(mirror.candidates(), list)
+
+    def test_failed_settings_dialog_resumes_checks(self):
+        ui = Manager.__new__(Manager)
+        ui.busy = False
+        with patch.object(
+            Manager, "edit_settings", side_effect=OSError("x")
+        ), self.assertRaises(OSError):
+            ui.settings()
+        self.assertFalse(ui.editing)
 
     def test_invalid_settings(self):
         for change in (

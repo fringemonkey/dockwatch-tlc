@@ -57,7 +57,7 @@ def logo():
     return im
 
 
-def archives(settings):
+def archives(settings, strict=True):
     src, root = (Path(settings[k]) for k in ("source", "archive"))
     if not all(p.is_absolute() and p.drive.endswith(":") for p in (src, root)):
         raise Problem("Choose absolute local drive paths.")
@@ -79,12 +79,17 @@ def archives(settings):
         if a.limit < 0:
             raise Problem("Choose a nonnegative archive limit.")
     if settings.get("cloud"):
-        pair[0].mirror = mirror.Mirror(
-            pair[0],
-            settings["cloud"],
-            settings.get("keep", mirror.KEEP),
-            avoid=(src, rotation, LIVE, LIVE.parent / "SaveGameBackups", HERE),
-        )
+        try:
+            pair[0].mirror = mirror.Mirror(
+                pair[0],
+                settings["cloud"],
+                settings.get("keep", mirror.KEEP),
+                avoid=(src, rotation, LIVE, LIVE.parent / "SaveGameBackups", HERE),
+            )
+        except (Problem, OSError, TypeError, ValueError) as e:
+            if strict:
+                raise
+            pair[0].mirror = mirror.Broken(e)
     return pair
 
 
@@ -213,7 +218,7 @@ class Manager:
             if CONFIG.exists():
                 try:
                     self.config = json.loads(CONFIG.read_text(encoding="utf8"))
-                    self.activate(self.config)
+                    self.activate(self.config, strict=False)
                 except Exception as e:
                     self.status(str(e), True)
             else:
@@ -318,6 +323,14 @@ class Manager:
         if self.busy:
             return
         self.editing = True
+        try:
+            self.edit_settings()
+        finally:
+            # A failed dialog must never leave automatic checks suspended.
+            self.editing = False
+            self.due = 0
+
+    def edit_settings(self):
         self.status("Automatic checks suspended while this dialog is open.", True)
         t = tk.Toplevel(self.w)
         t.title("Backup settings")
@@ -479,10 +492,15 @@ class Manager:
                 if cfg["slots"] == []:
                     raise Problem("Choose at least one slot or protect all slots.")
                 cfg["cloud"] = "" if cloud.get() == OFF else cloud.get()
-                cfg["keep"] = mirror.parse_keep(keep.get().strip())
-                if cfg["cloud"] and not Path(cfg["cloud"]).is_dir():
-                    raise Problem("The second copy folder is unavailable.")
+                amount_text = keep.get().strip()
+                cfg["keep"] = (
+                    mirror.parse_keep(amount_text)
+                    if amount_text or cfg["cloud"]
+                    else mirror.KEEP
+                )
                 a, _ = archives(cfg)
+                if a.mirror and cfg["cloud"] != initial.get("cloud"):
+                    a.mirror.guard()
                 if not a.live.is_dir() and not a.snapshots.is_dir():
                     raise Problem(
                         "Select the existing SaveGames folder or an existing archive."
@@ -501,24 +519,23 @@ class Manager:
             actions, text="Save settings", command=save, style="Go.TButton"
         ).pack(side="left", padx=4)
         t.update_idletasks()
-        if t.winfo_reqheight() > t.winfo_screenheight() - 80:
+        for row in (10, 8):
             # Preserve space for Save on compact high-DPI desktops.
-            for note in t.grid_slaves(row=10):
-                note.grid_remove()
-            t.update_idletasks()
+            if t.winfo_reqheight() > t.winfo_screenheight() - 80:
+                for note in t.grid_slaves(row=row):
+                    note.grid_remove()
+                t.update_idletasks()
         x = max(0, (t.winfo_screenwidth() - t.winfo_reqwidth()) // 2)
         y = max(0, (t.winfo_screenheight() - t.winfo_reqheight() - 60) // 2)
         t.geometry(f"+{x}+{y}")
         self.w.wait_window(t)
-        self.editing = False
-        self.due = 0
         if self.paused:
             self.status("Automatic checks paused", True)
         elif not self.pair:
             self.status("Choose Settings to begin.", True)
 
-    def activate(self, cfg):
-        self.pair = archives(cfg)
+    def activate(self, cfg, strict=True):
+        self.pair = archives(cfg, strict)
         self.config = cfg
         self.apply_theme(cfg.get("theme", "System"))
         slots = self.pair[0].slots
@@ -735,9 +752,14 @@ class Manager:
                 require_idle()
             except GameActive as e:
                 live.observed = rot.observed = None
+                live.wait_start = rot.wait_start = None
                 if auto:
                     return str(e)
-                return str(e), None, None
+                return (
+                    "TLC is running. No snapshot was made. Try again after you exit.",
+                    None,
+                    None,
+                )
             try:
                 data = live.capture(automatic=auto, title=title)
             except (OSError, Problem) as e:
@@ -757,11 +779,11 @@ class Manager:
                 raise live_error
             copied = ""
             if live.mirror and data:
-                failure = live.mirror.sync()
+                failure = live.mirror.sync(force=not auto)
                 if failure:
                     live.warnings.append(failure)
                 else:
-                    copied = "   •   Second copy current"
+                    copied = "   •   Second copy checked " + live.mirror.checked
             if auto:
                 return (
                     live.state
