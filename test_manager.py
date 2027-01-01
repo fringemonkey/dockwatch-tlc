@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import mirror
+import online
 from app import Manager, archives, fixture
 from threading import Event
 from safekeep import Archive, Problem, atomic_json, slot, entry_id
@@ -822,3 +823,190 @@ class TestSecondCopy(unittest.TestCase):
         ):
             with self.subTest(change=change), self.assertRaises(Problem):
                 archives(dict(self.settings, **change))
+
+
+class TestOnlineCopy(unittest.TestCase):
+    TOKEN = "t" * 43
+
+    def setUp(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from threading import Thread
+        import hashlib
+        import json
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.settings = fixture(Path(tmp.name))
+        self.a, _ = archives(self.settings)
+        self.saves = [p.relative_to(self.a.live).as_posix() for p in sorted(self.a.live.rglob("*.sav"))]
+        self.calls, self.stored, self.reply, self.extra = [], {}, None, {}
+        test = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def answer(self, code, body, headers=()):
+                self.send_response(code)
+                for k, v in headers:
+                    self.send_header(k, v)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_PUT(self):
+                from urllib.parse import unquote
+
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                path = unquote(self.headers["X-Save-Path"])
+                test.calls.append((path, self.headers["Authorization"]))
+                if test.reply:
+                    return self.answer(*test.reply)
+                key = hashlib.sha256(path.encode()).hexdigest()[:16]
+                test.stored[key] = (body, dict(
+                    id=key, day="2026-12-31", path=path, bytes=len(body),
+                    sha256=self.headers["X-Save-Sha256"], modified=self.headers["X-Save-Modified"]))
+                self.answer(201, b"{}")
+
+            def do_GET(self):
+                test.calls.append((self.path, self.headers["Authorization"]))
+                if test.reply:
+                    return self.answer(*test.reply)
+                parts = self.path.split("/")
+                if len(parts) == 3:
+                    rows = [dict(r, **test.extra) for _, r in test.stored.values()]
+                    return self.answer(200, json.dumps(dict(saves=rows)).encode())
+                self.answer(200, test.stored[parts[3]][0])
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.invite = f"http://127.0.0.1:{server.server_port}/#{self.TOKEN}"
+        self.state = Path(tmp.name) / "online.json"
+        self.o = online.Online(self.a, self.invite, self.saves[:1], self.state)
+        for p in (
+            patch("safekeep.game_running", return_value=False),
+            patch("safekeep.time.sleep"),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def snap(self, content):
+        (self.a.live / self.saves[0]).write_bytes(content)
+        return self.a.capture()
+
+    def test_off_without_invite(self):
+        self.assertIsNone(self.a.online)
+        for bad in ("x", 5, dict(invite="https://x/", files=[]), dict(invite=None, files=None)):
+            with self.subTest(bad=bad):
+                a = archives(dict(self.settings, online=bad), strict=False)[0]
+                self.assertIn("not running", a.online.sync(a.capture()))
+
+    def test_invites_and_choices(self):
+        good = "https://example.com/#" + self.TOKEN
+        self.assertEqual(online.Online(self.a, good).server, "https://example.com/v1/saves")
+        for bad in (
+            "http://example.com/#" + self.TOKEN,
+            "https://u@example.com/#" + self.TOKEN,
+            "https://example.com/#short",
+            "https:///#" + self.TOKEN,
+            "",
+            None,
+        ):
+            with self.subTest(bad=bad), self.assertRaises(Problem):
+                online.Online(self.a, bad)
+        for files in (["Account.sav"], [f"1_{n}.sav" for n in range(4)], "1_0.sav", [5]):
+            with self.subTest(files=files), self.assertRaises(Problem):
+                online.Online(self.a, good, files)
+
+    def test_sends_only_chosen_changes_once_a_day(self):
+        with patch("online.today", return_value="2026-12-30") as day:
+            first = self.snap(b"one")
+            self.assertEqual(self.o.sync(first), "")
+            self.assertEqual(self.o.sync(self.snap(b"two"), force=True), "")
+            self.assertEqual(self.calls, [(self.saves[0], "Bearer " + self.TOKEN)])
+            day.return_value = "2026-12-31"
+            again = online.Online(self.a, self.invite, self.saves[:1], self.state)
+            two = self.a.current()
+            self.assertEqual(again.sync(two), "")
+            day.return_value = "2027-01-01"
+            self.assertEqual(again.sync(two), "")
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual([b for b, _ in self.stored.values()], [b"two"])
+
+    def test_failures_warn_wait_and_keep_local(self):
+        data = self.snap(b"one")
+        self.reply = (507, b'{"error": "Your online space is full."}')
+        self.assertIn("space is full", self.o.sync(data))
+        self.reply = None
+        self.assertIn("space is full", self.o.sync(data))
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.o.sync(data, force=True), "")
+        self.a.verify(data["id"])
+        gone = online.Online(self.a, "http://127.0.0.1:9/#" + self.TOKEN, self.saves[:1], self.state)
+        with patch("online.TIMEOUT", 3):
+            text = gone.sync(data)
+        self.assertIn("Cannot reach", text)
+        self.assertNotIn(self.TOKEN, text)
+
+    def test_code_never_follows_a_redirect(self):
+        self.reply = (302, b"", [("Location", self.invite.split("#")[0] + "elsewhere")])
+        with self.assertRaises(Problem):
+            self.o.list()
+        self.assertEqual([p for p, _ in self.calls], ["/v1/saves"])
+
+    def test_game_start_stops_sending_quietly(self):
+        from safekeep import GameActive
+
+        data = self.snap(b"one")
+        with patch("online.require_idle", side_effect=GameActive("busy")):
+            self.assertEqual(self.o.sync(data), "")
+        self.assertEqual(self.calls, [])
+
+    def test_damaged_local_save_is_not_sent(self):
+        data = self.snap(b"one")
+        f = next(f for f in data["files"] if f["path"] == self.saves[0])
+        self.a._blob(f).write_bytes(b"two")
+        self.assertIn("Integrity", self.o.sync(data))
+        self.assertEqual(self.calls, [])
+
+    def test_download_is_verified_and_separate(self):
+        self.assertEqual(self.o.sync(self.snap(b"one")), "")
+        row = self.o.list()[0]
+        out = self.o.download(row) / "SaveGames" / self.saves[0]
+        self.assertEqual(out.read_bytes(), b"one")
+        before = list(self.a.recovery.iterdir())
+        for body in (b"two", b"", b"one and more"):
+            self.stored[row["id"]] = (body, row)
+            with self.subTest(body=body), self.assertRaises(Problem):
+                self.o.download(row)
+        self.assertEqual(list(self.a.recovery.iterdir()), before)
+        self.assertEqual((self.a.live / self.saves[0]).read_bytes(), b"one")
+
+    def test_hostile_listing(self):
+        self.assertEqual(self.o.sync(self.snap(b"one")), "")
+        for extra in (dict(path="../../1_0.sav"), dict(path="C:/1_0.sav")):
+            self.extra = extra
+            with self.subTest(extra=extra), self.assertRaises(Problem):
+                self.o.list()
+        for extra in (dict(path="Account.sav"), dict(id="../x"), dict(bytes=10**12), dict(day="x")):
+            self.extra = extra
+            with self.subTest(extra=extra):
+                self.assertEqual(self.o.list(), [])
+        for extra in (dict(path=5), dict(id=None)):
+            self.extra = extra
+            with self.subTest(extra=extra), self.assertRaises(Problem):
+                self.o.list()
+
+    def test_backup_runs_online_copy_and_settings_keep_it(self):
+        from types import SimpleNamespace
+
+        self.a.online = self.o
+        rot = archives(self.settings)[1]
+        results = []
+        ui = SimpleNamespace(pair=(self.a, rot), run=lambda task, auto: results.append(task()))
+        Manager.backup(ui)
+        self.assertIn("Online copy sent", results[0][0])
+        self.assertEqual(len(self.calls), 1)
+

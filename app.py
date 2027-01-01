@@ -16,6 +16,7 @@ from tkinter import ttk, messagebox, filedialog, simpledialog
 from PIL import Image, ImageDraw
 import appearance
 import mirror
+import online
 import pystray
 from safekeep import (
     GameActive,
@@ -90,6 +91,15 @@ def archives(settings, strict=True):
             if strict:
                 raise
             pair[0].mirror = mirror.Broken(e)
+    if settings.get("online"):
+        try:
+            pair[0].online = online.Online(
+                pair[0], settings["online"]["invite"], settings["online"]["files"]
+            )
+        except (Problem, KeyError, TypeError) as e:
+            if strict:
+                raise
+            pair[0].online = online.Broken(e)
     return pair
 
 
@@ -114,7 +124,7 @@ class Manager:
         self.next_refresh = 0
         self.last_alert = None
         w = window
-        w.title(TITLE + "    •    0.1.0 Beta 7")
+        w.title(TITLE + "    •    0.1.0 Beta 8")
         w.geometry("1020x650")
         w.minsize(850, 550)
         w.option_add("*Font", "{Segoe UI} 10")
@@ -130,7 +140,7 @@ class Manager:
             top, text="Dockwatch", font=("Segoe UI", 20, "bold"), fg="white", bg=NAVY
         ).pack(side="left")
         tk.Label(
-            top, text="  /  TLC SAVE MANAGER     BETA 7", fg="#86e4cf", bg=NAVY
+            top, text="  /  TLC SAVE MANAGER     BETA 8", fg="#86e4cf", bg=NAVY
         ).pack(side="left")
         for name, fn in [
             ("Exit", self.quit),
@@ -163,6 +173,7 @@ class Manager:
             ("New milestone", self.milestone),
             ("Pause", self.pause),
             ("Open archive", self.open_archive),
+            ("Online copy", self.online_copy),
         ]:
             b = ttk.Button(
                 bar,
@@ -499,6 +510,8 @@ class Manager:
                     else mirror.KEEP
                 )
                 a, _ = archives(cfg)
+                if initial.get("online"):
+                    cfg["online"] = initial["online"]
                 if a.mirror and cfg["cloud"] != initial.get("cloud"):
                     a.mirror.guard()
                 if not a.live.is_dir() and not a.snapshots.is_dir():
@@ -507,7 +520,7 @@ class Manager:
                     )
                 a.root.mkdir(parents=True, exist_ok=True)
                 atomic_json(CONFIG, cfg)
-                self.activate(cfg)
+                self.activate(cfg, strict=False)
                 t.destroy()
             except Exception as e:
                 messagebox.showerror(TITLE, str(e), parent=t)
@@ -794,6 +807,12 @@ class Manager:
                     live.warnings.append(failure)
                 else:
                     copied = "   •   Second copy checked " + live.mirror.checked
+            if live.online and data and not started:
+                failure = live.online.sync(data, force=not auto)
+                if failure:
+                    live.warnings.append(failure)
+                elif live.online.status:
+                    copied += "   •   " + live.online.status
             if auto:
                 return (
                     live.state
@@ -881,6 +900,159 @@ class Manager:
 
         self.run(copy)
 
+    def online_copy(self):
+        if self.busy or not self.pair:
+            return
+        self.editing = True
+        try:
+            self.edit_online()
+        finally:
+            self.editing = False
+            self.due = 0
+
+    def edit_online(self):
+        archive = self.pair[0]
+        saved = self.config.get("online")
+        saved = saved if isinstance(saved, dict) else {}
+        chosen = saved.get("files")
+        chosen = [f for f in chosen if isinstance(f, str)] if isinstance(chosen, list) else []
+        t = tk.Toplevel(self.w)
+        t.title("Online copy")
+        t.transient(self.w)
+        t.resizable(False, False)
+        t.configure(bg=self.w["bg"])
+        appearance.title_bar(t, self.dark)
+        t.grab_set()
+        width = max(552, int(5.6 * t.winfo_fpixels("1i")))
+
+        def label(text, **grid):
+            ttk.Label(t, text=text, justify="left", wraplength=width).grid(
+                sticky="w", padx=16, pady=(12, 2), columnspan=2, **grid
+            )
+
+        label(
+            "Keep up to three saves on a server run by someone you know. Off unless they "
+            "gave you an invite. Each changed save is sent once a day after TLC closes. "
+            "The person running the server can open these saves, and they include your Steam ID."
+        )
+        label("Invite")
+        invite = tk.StringVar(value=saved.get("invite") or "")
+        ttk.Entry(t, textvariable=invite, width=64, show="•").grid(
+            columnspan=2, sticky="ew", padx=16
+        )
+        label("Saves to keep online")
+        NONE = "None"
+        current = archive.current()
+        worlds = [f["path"] for f in current["files"] if slot(f["path"])] if current else []
+        names = {f"{slot(p)}  •  {p}": p for p in dict.fromkeys(chosen + worlds) if slot(p)}
+        labels = {p: n for n, p in names.items()}
+        picks = []
+        for i in range(online.FILES):
+            v = tk.StringVar(value=labels.get(chosen[i], NONE) if i < len(chosen) else NONE)
+            picks.append(v)
+            ttk.Combobox(
+                t, textvariable=v, values=[NONE, *names], state="readonly"
+            ).grid(columnspan=2, sticky="ew", padx=16, pady=2)
+        note = tk.StringVar(value="Online copies are kept for 14 days, and the newest one stays.")
+        ttk.Label(t, textvariable=note, wraplength=width, justify="left").grid(
+            columnspan=2, sticky="w", padx=16, pady=(12, 4)
+        )
+        listed = ttk.Treeview(
+            t, show="headings", columns=("Day", "Slot", "MiB", "File"), height=5, selectmode="browse"
+        )
+        for c, size in (("Day", 90), ("Slot", 80), ("MiB", 60), ("File", 300)):
+            listed.heading(c, text=c, anchor="w")
+            listed.column(c, width=size)
+        listed.grid(columnspan=2, sticky="ew", padx=16)
+        rows = {}
+
+        def ask(working, fn, done):
+            """Use the archive worker, then report inside this window."""
+            if self.busy:
+                note.set("Wait for the current operation to finish.")
+                return
+            note.set(working)
+
+            def task():
+                try:
+                    result = fn()
+                except Exception as e:
+                    text = str(e) or type(e).__name__
+                    self.jobs.put(lambda: t.winfo_exists() and note.set(text))
+                    return text, None, None
+                self.jobs.put(lambda: t.winfo_exists() and done(result))
+                return "Online copy ready.", None, None
+
+            self.run(task)
+
+        def client():
+            return online.Online(archive, invite.get())
+
+        def show():
+            def done(result):
+                rows.clear()
+                listed.delete(*listed.get_children())
+                for n, r in enumerate(result):
+                    rows[str(n)] = r
+                    size = f"{r['bytes'] / 1048576:.2f}"
+                    listed.insert(
+                        "", "end", iid=str(n), values=(r["day"], slot(r["path"]), size, r["path"])
+                    )
+                note.set("Select a copy to download." if result else "No online copies yet.")
+
+            try:
+                ask("Connecting...", client().list, done)
+            except Problem as e:
+                note.set(str(e))
+
+        def fetch():
+            picked = listed.selection()
+            if not picked:
+                note.set("Show online copies, then select one.")
+                return
+            row = rows[picked[0]]
+
+            def done(path):
+                note.set("Verified copy saved in Recovery. Live saves were not changed.")
+                self.open_folder(path)
+
+            try:
+                c = client()
+                ask("Downloading...", lambda: c.download(row), done)
+            except Problem as e:
+                note.set(str(e))
+
+        def save():
+            if self.busy:
+                note.set("Wait for the current operation to finish.")
+                return
+            try:
+                cfg = dict(self.config)
+                cfg.pop("online", None)
+                if invite.get().strip():
+                    files = [names[v.get()] for v in picks if v.get() != NONE]
+                    cfg["online"] = dict(
+                        invite=invite.get().strip(), files=list(dict.fromkeys(files))
+                    )
+                    online.Online(archive, **cfg["online"])
+                atomic_json(CONFIG, cfg)
+                self.activate(cfg, strict=False)
+                t.destroy()
+            except Exception as e:
+                note.set(str(e))
+
+        actions = ttk.Frame(t)
+        actions.grid(columnspan=2, pady=(12, 16))
+        for name, fn, style in (
+            ("Show online copies", show, "TButton"),
+            ("Download selected", fetch, "TButton"),
+            ("Cancel", t.destroy, "TButton"),
+            ("Save", save, "Go.TButton"),
+        ):
+            ttk.Button(actions, text=name, command=fn, style=style).pack(side="left", padx=4)
+        t.bind("<Escape>", lambda _: t.destroy())
+        self.w.wait_window(t)
+
     def open_folder(self, path):
         try:
             os.startfile(str(path))
@@ -931,6 +1103,10 @@ def smoke_test():
             assert list(out.rglob("*.sav")) == [out / f["path"]]
             assert (out / f["path"]).read_bytes() == (a.live / f["path"]).read_bytes()
         safekeep.game_running = gamecheck_original
+        import ssl
+
+        # Online copies need the bundled TLS library and the Windows root store.
+        assert ssl.create_default_context().cert_store_stats()["x509_ca"]
         ui.start_tray()
         ui.wait_for_tray()
         ui.quit()

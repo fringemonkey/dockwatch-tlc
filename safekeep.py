@@ -205,6 +205,7 @@ class Archive:
         self.history = history
         self.slots = None
         self.mirror = None
+        self.online = None
         self.limit = 0
         self.last_full_check = 0
         self.wait_start = None

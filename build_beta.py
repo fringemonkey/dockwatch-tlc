@@ -39,7 +39,7 @@ run(
 out = root / "dist"
 exe = out / (name + ".exe")
 run(exe, "--self-test")
-bundle = out / (name + "-0.1.0-beta7-win64.zip")
+bundle = out / (name + "-0.1.0-beta8-win64.zip")
 with zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED) as z:
     for f in [exe, root / "README.md", root / "LICENSE"]:
         z.write(f, f.name)

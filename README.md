@@ -1,11 +1,23 @@
 # Dockwatch / TLC Save Manager
-Windows x64 · 0.1.0 beta 7 · Unofficial community utility for The Last Caretaker
+Windows x64 · 0.1.0 beta 8 · Unofficial community utility for The Last Caretaker
 
-[Download Beta 7 for Windows x64](https://github.com/fringemonkey/dockwatch-tlc/releases/download/v0.1.0-beta.7/Dockwatch-TLC-0.1.0-beta7-win64.zip) | [Report a bug](https://github.com/fringemonkey/dockwatch-tlc/issues/new)
+[Download Beta 8 for Windows x64](https://github.com/fringemonkey/dockwatch-tlc/releases/download/v0.1.0-beta.8/Dockwatch-TLC-0.1.0-beta8-win64.zip) | [Report a bug](https://github.com/fringemonkey/dockwatch-tlc/issues/new)
 
 Dockwatch backs up your local saves after you close the game. You can name milestones, verify backups and recover a copy without overwriting your current game.
 
-## New in Beta 7
+## New in Beta 8: an online copy, by invite
+
+If someone you know runs a Dockwatch server, they can send you an invite. Choose **Online copy**, paste it and pick up to three saves. Without an invite this stays off and Dockwatch never connects to the internet.
+
+- After TLC closes, Dockwatch sends each chosen save if it changed, at most once per day (UTC). Later changes that day go the next day Dockwatch runs.
+- Copies are kept for 14 days. The newest copy of each save stays longer.
+- **The person running the server can open your saves, and they include your Steam ID.** Ask them if you want your copies deleted.
+- Your invite works like a password. It is stored unencrypted in settings.json, so never share that file.
+- To get a save back, choose **Online copy**, **Show online copies**, then **Download selected**. Dockwatch verifies it and puts it in a new Recovery folder. It never installs a save.
+
+This is an extra copy. Keep your local backups.
+
+## Fixed since Beta 6
 - Starting TLC during a backup no longer shows an error. Dockwatch stops reading your saves and picks up again after you exit.
 - On a full drive, the second copy no longer counts a snapshot with missing files as a good one when it removes older snapshots.
 
@@ -37,7 +49,7 @@ The selection applies to future automatic backups, manual backups and milestones
 Stop using Beta 1. Its reader can block save replacement on Windows. Automatic backups wait until TLC closes. Manual backups and milestones are refused while it runs, so make them after you exit. Leave the manager running after the game exits. No snapshots are taken during play, so overwrites within a session may be missed. Detection uses standard Voyage and The Last Caretaker process names. Unknown executables, starting TLC mid-copy or another writer such as Steam Cloud can still race a read. Wait for copying and sync to finish before launching. Tested on disposable saves.
 
 ## First run
-1. Extract the ZIP. Run Dockwatch-TLC.exe as your regular Windows user. This beta is unsigned. SmartScreen or antivirus software may flag this single-file executable. Download it only from this GitHub repository and compare the ZIP with the SHA-256 on its release page. Leave protections enabled. No installation, administrator rights, Python, account or network connection required.
+1. Extract the ZIP. Run Dockwatch-TLC.exe as your regular Windows user. This beta is unsigned. SmartScreen or antivirus software may flag this single-file executable. Download it only from this GitHub repository and compare the ZIP with the SHA-256 on its release page. Leave protections enabled. No installation, administrator rights, Python or account required. No network connection is needed unless you turn on the online copy.
 2. Confirm the Voyage SaveGames folder in Settings. The default is your Windows user folder followed by AppData\Local\Voyage\Saved\SaveGames. Browse if yours lives elsewhere. The manager also checks the adjacent SaveGameBackups folder if present.
 3. Pick a local destination outside the game folders. Dockwatch creates a Dockwatch Backups folder there. Use a dedicated folder per Windows user. Keep an independent copy on another drive.
 4. Close TLC and wait for Steam sync to finish. Click Back up now and then Verify snapshot. Check the profile path and slot timestamps. New milestone takes a named snapshot of the current saves.
