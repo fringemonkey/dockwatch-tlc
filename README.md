@@ -7,18 +7,25 @@ Dockwatch backs up your local saves after you close the game. You can name miles
 
 ## New in Beta 8: an online copy, by code
 
-If someone you know runs a Dockwatch server, they can give you a code. Choose **Online copy**, paste the code and save. Dockwatch picks your three most recently played saves, and you can change them. Without a code this stays off and Dockwatch never connects to the internet.
+If someone you know runs a Dockwatch server, they can give you your own code. Without one this stays off and Dockwatch never connects to the internet. The first server is small, private and invite-only, so there is nothing to sign up for.
 
-- After TLC closes, Dockwatch sends each chosen save if it changed, at most once per day (UTC). Later changes that day go the next day Dockwatch runs.
-- Copies are kept for 14 days. The newest copy of each save stays longer.
-- **The person running the server can open your saves, and they include your Steam ID.** Ask them if you want your copies deleted.
-- Your code works like a password. It is stored unencrypted in settings.json, so never share that file.
-- To get a save back, choose **Online copy**, **Show online copies**, then **Download selected**. Dockwatch verifies it and puts it in a new Recovery folder. It never installs a save.
+1. Make your first backup with **Back up now**.
+2. Choose **Online copy** and paste the code. Dockwatch suggests your three most recently changed save files. An autosave counts as one. Change them if you like, then save.
+
+- After TLC closes, Dockwatch sends each chosen save that changed, at most once per day (UTC). Later changes that day go the next day Dockwatch runs. Saves over 48 MiB are not sent, and the server takes three different saves a day.
+- It runs in the background, so a slow connection does not hold up local backups. It stops if TLC starts. After a problem, Dockwatch warns you and tries that save again about an hour later, or when you click **Back up now**.
+- The person running the server decides how long copies are kept. The first server keeps 14 days, and the newest copy of each save longer.
+- **They can open your saves, which include your Steam ID.** The first server stores them on Cloudflare. Ask for your copies to be deleted if you want them gone.
+- Your code works like a password. It is stored unencrypted in settings.json, so never share or attach that file. Use your own code, not a shared one.
+- To get a save back, choose **Online copy**, **Show online copies**, then **Download selected**. Dockwatch checks that it downloaded intact and puts it in a new Recovery folder. It never installs a save.
+- To turn this off, clear the code and save. That does not delete copies already online.
 
 This is an extra copy. Keep your local backups.
 
 ## Fixed since Beta 6
-- Starting TLC during a backup no longer shows an error. Dockwatch stops reading your saves and picks up again after you exit.
+
+(Beta 7 was not released.)
+- Starting TLC during a backup no longer shows an error. Dockwatch stops reading your saves, and automatic backups pick up again after you exit.
 - On a full drive, the second copy no longer counts a snapshot with missing files as a good one when it removes older snapshots.
 
 ## A second copy in your cloud folder
@@ -49,7 +56,7 @@ The selection applies to future automatic backups, manual backups and milestones
 Stop using Beta 1. Its reader can block save replacement on Windows. Automatic backups wait until TLC closes. Manual backups and milestones are refused while it runs, so make them after you exit. Leave the manager running after the game exits. No snapshots are taken during play, so overwrites within a session may be missed. Detection uses standard Voyage and The Last Caretaker process names. Unknown executables, starting TLC mid-copy or another writer such as Steam Cloud can still race a read. Wait for copying and sync to finish before launching. Tested on disposable saves.
 
 ## First run
-1. Extract the ZIP. Run Dockwatch-TLC.exe as your regular Windows user. This beta is unsigned. SmartScreen or antivirus software may flag this single-file executable. Download it only from this GitHub repository and compare the ZIP with the SHA-256 on its release page. Leave protections enabled. No installation, administrator rights, Python or account required. No network connection is needed unless you turn on the online copy.
+1. Extract the ZIP. Run Dockwatch-TLC.exe as your regular Windows user. This beta is unsigned. SmartScreen or antivirus software may flag this single-file executable. Download it only from this GitHub repository and compare the ZIP with the SHA-256 on its release page. SHA256.txt inside the ZIP is for the extracted program. Leave protections enabled. No installation, administrator rights, Python or account required. No network connection is needed unless you turn on the online copy.
 2. Confirm the Voyage SaveGames folder in Settings. The default is your Windows user folder followed by AppData\Local\Voyage\Saved\SaveGames. Browse if yours lives elsewhere. The manager also checks the adjacent SaveGameBackups folder if present.
 3. Pick a local destination outside the game folders. Dockwatch creates a Dockwatch Backups folder there. Use a dedicated folder per Windows user. Keep an independent copy on another drive.
 4. Close TLC and wait for Steam sync to finish. Click Back up now and then Verify snapshot. Check the profile path and slot timestamps. New milestone takes a named snapshot of the current saves.

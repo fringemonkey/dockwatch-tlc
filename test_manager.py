@@ -873,7 +873,7 @@ class TestOnlineCopy(unittest.TestCase):
                 test.stored[key] = (body, dict(
                     id=key, day="2026-12-31", path=path, bytes=len(body),
                     sha256=self.headers["X-Save-Sha256"], modified=self.headers["X-Save-Modified"]))
-                self.answer(201, b"{}")
+                self.answer(201, json.dumps(dict(id=key, day="2026-12-31")).encode())
 
             def do_GET(self):
                 test.calls.append((self.path, self.headers["CF-Access-Client-Secret"]))
@@ -909,7 +909,7 @@ class TestOnlineCopy(unittest.TestCase):
         for bad in ("x", 5, dict(code="ABC", files=[]), dict(code=None, files=None)):
             with self.subTest(bad=bad):
                 a = archives(dict(self.settings, online=bad), strict=False)[0]
-                self.assertIn("not running", a.online.sync(a.capture()))
+                self.assertIn("not running", a.online.failure)
 
     def test_codes_and_choices(self):
         good = online_code("example.com")
@@ -1005,20 +1005,177 @@ class TestOnlineCopy(unittest.TestCase):
 
     def test_hostile_listing(self):
         self.assertEqual(self.o.sync(self.snap(b"one")), "")
-        for extra in (dict(path="../../1_0.sav"), dict(path="C:/1_0.sav")):
-            self.extra = extra
-            with self.subTest(extra=extra), self.assertRaises(Problem):
-                self.o.list()
-        for extra in (dict(path="Account.sav"), dict(id="../x"), dict(bytes=10**12), dict(day="x")):
+        for extra in (
+            dict(path="../../1_0.sav"),
+            dict(path="C:/1_0.sav"),
+            dict(path="Account.sav"),
+            dict(path="NUL/1_0.sav"),
+            dict(path=5),
+            dict(id="../x"),
+            dict(id=None),
+            dict(bytes=10**12),
+            dict(day="x"),
+            dict(day="\uff12\uff10\uff12\uff16-12-31"),
+        ):
             self.extra = extra
             with self.subTest(extra=extra):
                 self.assertEqual(self.o.list(), [])
-        for extra in (dict(path=5), dict(id=None)):
-            self.extra = extra
-            with self.subTest(extra=extra), self.assertRaises(Problem):
+        for body in (b"[]", b"{", b'{"saves": 5}', b"[" * 100000):
+            self.reply = (200, body)
+            with self.subTest(body=body[:9]), self.assertRaises(Problem):
                 self.o.list()
 
-    def test_backup_runs_online_copy_and_settings_keep_it(self):
+    def test_only_a_real_receipt_counts_as_sent(self):
+        data = self.snap(b"one")
+        for reply in ((200, b"<html>login</html>"), (204, b""), (201, b"{}"), (201, b"[]")):
+            self.reply = reply
+            with self.subTest(reply=reply):
+                self.assertTrue(self.o.sync(data, force=True))
+                self.assertFalse(self.state.exists())
+
+    def test_one_problem_does_not_hold_back_the_others(self):
+        o = online.Online(self.a, self.code, ["gone/1_5.sav", *self.saves], self.state)
+        self.assertIn("gone/1_5.sav", o.sync(self.snap(b"one")))
+        self.assertEqual(len(self.calls), 2)
+        with patch("online.today", return_value="2099-01-01"):
+            o.sync(self.snap(b"two"))
+        self.assertEqual(len(self.calls), 3)
+
+    def test_choices(self):
+        rows = [
+            dict(path=p, bytes=b, modified_ns=n)
+            for n, (p, b) in enumerate(
+                [("1/1_0.sav", 5), ("1/1_AutoSave_0.sav", 5), ("Account.sav", 5),
+                 ("1/1_0_2026-12-31_10_00_00.sav", 5), ("1/1_1.sav", 10**9), ("1_100.sav", 5)]
+            )
+        ]
+        self.assertEqual(online.suggest(rows), ["1/1_AutoSave_0.sav", "1/1_0.sav"])
+        bad = dict(code=self.code, files=["1_" + "9" * 5000 + ".sav"])
+        a = archives(dict(self.settings, online=bad), strict=False)[0]
+        self.assertIn("not running", a.online.failure)
+
+    def raw_server(self, talk):
+        """A server that misbehaves below HTTP."""
+        import socket
+        from threading import Thread
+
+        listener = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(listener.close)
+        hits = []
+
+        def serve():
+            while True:
+                try:
+                    c, _ = listener.accept()
+                except OSError:
+                    return
+                hits.append(1)
+                Thread(target=self.quietly, args=(talk, c), daemon=True).start()
+
+        Thread(target=serve, daemon=True).start()
+        code = online_code(f"127.0.0.1:{listener.getsockname()[1]}")
+        return online.Online(self.a, code, self.saves[:1], self.state), hits
+
+    @staticmethod
+    def quietly(talk, c):
+        with c:
+            try:
+                talk(c)
+            except OSError:
+                pass
+
+    @staticmethod
+    def drip(first, each):
+        def talk(c):
+            c.sendall(first)
+            while True:
+                c.sendall(each)
+                Event().wait(0.05)  # setUp patches sleep everywhere.
+
+        return talk
+
+    def test_slow_servers_hit_a_hard_limit(self):
+        import time
+
+        data = self.snap(b"x" * 20_000_000)
+        row = dict(id="a" * 16, day="2026-12-31", path="1/1_0.sav", bytes=10**6,
+                   sha256="0" * 64, modified="1")
+        cases = {
+            "headers": self.drip(b"HTTP/1.1 201 OK\r\nX: ", b"a"),
+            "continue": self.drip(b"", b"HTTP/1.1 100 Continue\r\n\r\n"),
+            "error body": self.drip(b"HTTP/1.1 500 No\r\nContent-Length: 1999\r\n\r\n", b"a"),
+            "silent": lambda c: Event().wait(20),
+            "body": self.drip(b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\n", b"a"),
+        }
+        for name, talk in cases.items():
+            o, _ = self.raw_server(talk)
+            with self.subTest(name=name), patch("online.LONG", 1), patch("online.QUICK", 1):
+                start = time.monotonic()
+                self.assertTrue(o.sync(data))
+                with self.assertRaises(Problem):
+                    o.list()
+                with self.assertRaises(Problem):
+                    o.download(row)
+                self.assertLess(time.monotonic() - start, 6)
+                self.assertFalse(online.Transfer.active)
+        self.assertEqual(list(self.a.recovery.iterdir()), [])
+
+    def test_garbage_replies_warn_once_an_hour(self):
+        data = self.snap(b"one")
+        for reply in (
+            b"garbage\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nX: " + b"a" * 70000 + b"\r\n\r\n",
+            b"HTTP/1.1 502 No\r\nTransfer-Encoding: chunked\r\n\r\nff\r\nabc",
+        ):
+            def talk(c, reply=reply):
+                c.recv(65536)
+                c.sendall(reply)
+
+            o, hits = self.raw_server(talk)
+            with self.subTest(reply=reply[:30]):
+                for _ in range(3):
+                    self.assertIn("Local backups were not changed", o.sync(data))
+                self.assertEqual(len(hits), 1)
+
+    def test_stuck_upload_never_holds_up_backups_or_exit(self):
+        import time
+        from types import SimpleNamespace
+
+        o, _ = self.raw_server(self.drip(b"HTTP/1.1 201 OK\r\nX: ", b"a"))
+        self.a.online = o
+        ui = SimpleNamespace(
+            pair=(self.a, archives(self.settings)[1]), run=lambda task, auto: task()
+        )
+        start = time.monotonic()
+        for n in range(3):
+            (self.a.live / self.saves[0]).write_bytes(b"play %d" % n)
+            Manager.backup(ui)
+        self.assertEqual(len(self.a.keys()), 3)
+        self.assertTrue(o.thread.is_alive())
+        online.stop_all()
+        self.assertFalse(online.Transfer.active)
+        self.assertLess(time.monotonic() - start, 5)
+
+    def test_game_start_cuts_an_upload_short(self):
+        import time
+        from safekeep import GameActive
+
+        o, _ = self.raw_server(lambda c: Event().wait(20))
+        data = self.snap(b"x" * 20_000_000)
+        idle = [None, None]
+
+        def check():
+            if not idle:
+                raise GameActive("open")
+            idle.pop()
+
+        start = time.monotonic()
+        with patch("online.require_idle", side_effect=check):
+            self.assertEqual(o.sync(data), "")
+        self.assertLess(time.monotonic() - start, 8)
+        self.assertFalse(self.state.exists())
+
+    def test_backup_starts_online_copy(self):
         from types import SimpleNamespace
 
         self.a.online = self.o
@@ -1026,6 +1183,8 @@ class TestOnlineCopy(unittest.TestCase):
         results = []
         ui = SimpleNamespace(pair=(self.a, rot), run=lambda task, auto: results.append(task()))
         Manager.backup(ui)
-        self.assertIn("Online copy sent", results[0][0])
+        self.o.thread.join(10)
+        Manager.backup(ui)
+        self.o.thread.join(10)
+        self.assertIn("Last online copy sent", self.o.status)
         self.assertEqual(len(self.calls), 1)
-

@@ -96,7 +96,7 @@ def archives(settings, strict=True):
             pair[0].online = online.Online(
                 pair[0], settings["online"]["code"], settings["online"]["files"]
             )
-        except (Problem, KeyError, TypeError) as e:
+        except (Problem, KeyError, TypeError, ValueError) as e:
             if strict:
                 raise
             pair[0].online = online.Broken(e)
@@ -328,6 +328,7 @@ class Manager:
         if self.tray and self.tray_ready.is_set():
             self.tray.stop()
         self.closing = True
+        online.stop_all()
         self.w.destroy()
 
     def settings(self):
@@ -548,7 +549,10 @@ class Manager:
             self.status("Choose Settings to begin.", True)
 
     def activate(self, cfg, strict=True):
-        self.pair = archives(cfg, strict)
+        pair = archives(cfg, strict)
+        if self.pair and self.pair[0].online:
+            self.pair[0].online.stop()
+        self.pair = pair
         self.config = cfg
         self.apply_theme(cfg.get("theme", "System"))
         slots = self.pair[0].slots
@@ -808,10 +812,10 @@ class Manager:
                 else:
                     copied = "   •   Second copy checked " + live.mirror.checked
             if live.online and data and not started:
-                failure = live.online.sync(data, force=not auto)
-                if failure:
-                    live.warnings.append(failure)
-                elif live.online.status:
+                live.online.start(data, force=not auto)
+                if live.online.failure:
+                    live.warnings.append(live.online.failure)
+                if live.online.status:
                     copied += "   •   " + live.online.status
             if auto:
                 return (
@@ -932,7 +936,7 @@ class Manager:
 
         label(
             "Keep up to three saves on a server run by someone you know. Off unless they "
-            "gave you a code. Each changed save is sent once a day after TLC closes. "
+            "gave you a code. Each changed save is sent at most once a day, after TLC closes. "
             "The person running the server can open these saves, and they include your Steam ID."
         )
         label("Paste your code")
@@ -943,12 +947,8 @@ class Manager:
         label("Saves to keep online")
         NONE = "None"
         current = archive.current()
-        worlds = [f for f in current["files"] if slot(f["path"])] if current else []
-        worlds.sort(key=lambda f: f["modified_ns"], reverse=True)
-        worlds = [f["path"] for f in worlds]
-        if not saved:
-            # Ready to go: the most recently played saves. The user can change them.
-            chosen = worlds[: online.FILES]
+        worlds = online.suggest(current["files"]) if current else []
+        chosen = [p for p in chosen if online.sendable(p)] or worlds[: online.FILES]
         names = {f"{slot(p)}  •  {p}": p for p in dict.fromkeys(chosen + worlds) if slot(p)}
         labels = {p: n for n, p in names.items()}
         picks = []
@@ -958,7 +958,7 @@ class Manager:
             ttk.Combobox(
                 t, textvariable=v, values=[NONE, *names], state="readonly"
             ).grid(columnspan=2, sticky="ew", padx=16, pady=2)
-        note = tk.StringVar(value="Online copies are kept for 14 days, and the newest one stays.")
+        note = tk.StringVar(value="The server keeps each day's copy for a while. Ask the person running it how long.")
         ttk.Label(t, textvariable=note, wraplength=width, justify="left").grid(
             columnspan=2, sticky="w", padx=16, pady=(12, 4)
         )
@@ -970,25 +970,31 @@ class Manager:
             listed.column(c, width=size)
         listed.grid(columnspan=2, sticky="ew", padx=16)
         rows = {}
+        asking = []
 
         def ask(working, fn, done):
-            """Use the archive worker, then report inside this window."""
-            if self.busy:
-                note.set("Wait for the current operation to finish.")
+            """Work in the background, then report inside this window."""
+            if asking:
+                note.set("Wait for the current request to finish.")
                 return
+            asking.append(True)
             note.set(working)
+
+            def report(call):
+                asking.clear()
+                if t.winfo_exists():
+                    call()
 
             def task():
                 try:
                     result = fn()
                 except Exception as e:
                     text = str(e) or type(e).__name__
-                    self.jobs.put(lambda: t.winfo_exists() and note.set(text))
-                    return text, None, None
-                self.jobs.put(lambda: t.winfo_exists() and done(result))
-                return "Online copy ready.", None, None
+                    self.jobs.put(lambda: report(lambda: note.set(text)))
+                else:
+                    self.jobs.put(lambda: report(lambda: done(result)))
 
-            self.run(task)
+            threading.Thread(target=task, daemon=True).start()
 
         def client():
             return online.Online(archive, code.get())
@@ -1018,7 +1024,7 @@ class Manager:
             row = rows[picked[0]]
 
             def done(path):
-                note.set("Verified copy saved in Recovery. Live saves were not changed.")
+                note.set("Downloaded intact into Recovery. Live saves were not changed.")
                 self.open_folder(path)
 
             try:
@@ -1036,6 +1042,12 @@ class Manager:
                 cfg.pop("online", None)
                 if code.get().strip():
                     files = [names[v.get()] for v in picks if v.get() != NONE]
+                    if not files:
+                        raise Problem(
+                            "Choose a save, or clear the code to turn this off."
+                            if names
+                            else "Close this, click Back up now, then come back to choose a save."
+                        )
                     cfg["online"] = dict(
                         code=code.get().strip(), files=list(dict.fromkeys(files))
                     )
