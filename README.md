@@ -9,6 +9,8 @@ Dockwatch backs up your local saves after you close the game. You can name miles
 
 If OneDrive, Google Drive, Box or another sync app already runs on your PC, Dockwatch can keep a second copy in its folder. This is off by default. In Settings, pick a detected folder or browse to one. Check the path if you have both a personal and a work account. Snapshots contain your Steam ID and account files, so avoid shared folders.
 
+**Google Drive and Box are untested.** Copying into a OneDrive folder has been tested with disposable saves, but not the upload itself. If you try another service, verify a snapshot from the copy and [tell us how it went](https://github.com/fringemonkey/dockwatch-tlc/issues).
+
 Dockwatch copies files into the folder. Your sync app does the uploading, and Dockwatch cannot tell if an upload finished. Check the sync app itself.
 
 By default the copy holds the newest 10 snapshots plus every milestone. Change the number in Settings, or use 0 for everything. Rotation snapshots count toward the number, and the newest snapshot of your current saves is always included. Older snapshots are removed from the second copy only while your local archive still lists them. Local snapshots are never removed. Turning the copy off or changing its folder leaves the old copy in place.
