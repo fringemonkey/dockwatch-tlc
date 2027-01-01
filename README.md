@@ -1,11 +1,15 @@
 # Dockwatch / TLC Save Manager
-Windows x64 · 0.1.0 beta 6 · Unofficial community utility for The Last Caretaker
+Windows x64 · 0.1.0 beta 7 · Unofficial community utility for The Last Caretaker
 
-[Download Beta 6 for Windows x64](https://github.com/fringemonkey/dockwatch-tlc/releases/download/v0.1.0-beta.6/Dockwatch-TLC-0.1.0-beta6-win64.zip) | [Report a bug](https://github.com/fringemonkey/dockwatch-tlc/issues/new)
+[Download Beta 7 for Windows x64](https://github.com/fringemonkey/dockwatch-tlc/releases/download/v0.1.0-beta.7/Dockwatch-TLC-0.1.0-beta7-win64.zip) | [Report a bug](https://github.com/fringemonkey/dockwatch-tlc/issues/new)
 
 Dockwatch backs up your local saves after you close the game. You can name milestones, verify backups and recover a copy without overwriting your current game.
 
-## New in Beta 6: a second copy in your cloud folder
+## New in Beta 7
+- Starting TLC during a backup no longer shows an error. Dockwatch stops reading your saves and picks up again after you exit.
+- On a full drive, the second copy no longer counts a snapshot with missing files as a good one when it removes older snapshots.
+
+## A second copy in your cloud folder
 
 If OneDrive, Google Drive, Box or another sync app already runs on your PC, Dockwatch can keep a second copy in its folder. This is off by default. In Settings, pick a detected folder or browse to one. Check the path if you have both a personal and a work account. Snapshots contain your Steam ID and account files, so avoid shared folders.
 

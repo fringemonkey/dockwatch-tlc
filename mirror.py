@@ -152,6 +152,7 @@ class Mirror:
                 k: r
                 for k, r in rows.items()
                 if (self.root / "snapshots" / (k + ".json")).is_file()
+                and all(map(self._present, r["files"]))
             }
             self._prune(rows, list(dict.fromkeys(wanted + self.wanted(have))))
             damaged = self._copy_all(rows, wanted)
@@ -187,11 +188,15 @@ class Mirror:
                 atomic_json(record, rows[key])
         return damaged
 
-    def _copy(self, f):
-        target = self.root / "objects" / f["sha256"]
+    def _present(self, f):
         # Size only. Hashing would download files the sync app keeps online.
-        if target.is_file() and target.stat().st_size == f["bytes"]:
+        target = self.root / "objects" / f["sha256"]
+        return target.is_file() and target.stat().st_size == f["bytes"]
+
+    def _copy(self, f):
+        if self._present(f):
             return
+        target = self.root / "objects" / f["sha256"]
         same = self.root.drive.casefold() == self.archive.root.drive.casefold()
         reserve = (
             self.archive.reserve + SAME_DRIVE_EXTRA if same else OTHER_DRIVE_RESERVE

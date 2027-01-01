@@ -372,6 +372,64 @@ class TestBackups(unittest.TestCase):
         self.assertEqual(self.rot.current()["mode"], "History")
         self.assertEqual(self.a.current()["title"], "trip")
 
+    def test_game_start_at_any_point_is_not_an_error(self):
+        from types import SimpleNamespace
+
+        self.rot.live.mkdir()
+        (self.rot.live / "123_2_2026-01-02_03_04_05.sav").write_bytes(b"history")
+        ui = SimpleNamespace(pair=(self.a, self.rot), run=None)
+        outcomes = set()
+        for auto in (False, True):
+            for checks in range(1, 40):
+                before = self.a.keys()
+                self.f.write_bytes(f"{auto}{checks}".encode())
+                seen = []
+
+                def active():
+                    seen.append(1)
+                    return len(seen) > checks
+
+                results = []
+                ui.run = lambda task, auto: results.append(task())
+                with patch("safekeep.time.sleep"):
+                    if auto:  # The first check only records what is there.
+                        Manager.backup(ui, auto=True)
+                    self.active.side_effect = active
+                    Manager.backup(ui, auto=auto)
+                self.active.side_effect = None
+                self.assertEqual(self.a.warnings + self.rot.warnings, [])
+                self.assertFalse(list(self.a.root.glob(".partial-*")))
+                new = [k for k in self.a.keys() if k not in before]
+                live = [k for k in new if self.a.read(k)["mode"] != "History"]
+                text = results[-1] if auto else results[-1][0]
+                if len(seen) <= checks:
+                    outcomes.add("finished")
+                    self.assertEqual(len(live), 1)
+                elif live:
+                    outcomes.add("partway")
+                    self.assertIn("TLC started", text)
+                    self.assertTrue(auto or results[-1][2] == live[0])
+                else:
+                    outcomes.add("stopped")
+                    self.assertRegex(text, "No snapshot was made|Waiting for TLC")
+                for k in new:
+                    self.a.verify(k)
+        self.assertEqual(outcomes, {"finished", "partway", "stopped"})
+
+    def test_second_copy_waits_when_game_starts(self):
+        from safekeep import GameActive
+        from types import SimpleNamespace
+
+        self.rot.live.mkdir()
+        self.a.mirror = SimpleNamespace(sync=lambda force: self.fail("copied"))
+        ui = SimpleNamespace(pair=(self.a, self.rot), run=lambda task, auto: task())
+        with patch("safekeep.time.sleep"), patch.object(
+            self.rot, "capture", side_effect=GameActive("busy")
+        ):
+            Manager.backup(ui)
+        self.assertEqual(len(self.a.keys()), 1)
+        self.assertEqual(self.rot.warnings, [])
+
     def test_file_zero_and_shared_data(self):
         for name in ("123_AutoSave_0.sav", "VoyageSaveGame_0.sav", "Account.sav",
                      "SongsMeta.sav", "steam_autocloud.vdf", "123_1.sav",
@@ -675,6 +733,26 @@ class TestSecondCopy(unittest.TestCase):
             usage.return_value.free = 0
             self.assertIn("Not enough free", self.m.sync())
         self.assertEqual(self.copied(), keys[-2:])
+
+    def test_incomplete_copy_never_replaces_a_complete_one(self):
+        for damage in ("missing", "short"):
+            with self.subTest(damage=damage):
+                self.m.keep = 2
+                good = self.snap(b"good " + damage.encode())
+                broken = self.snap(b"broken " + damage.encode())
+                self.assertEqual(self.m.sync(force=True), "")
+                name = self.local_object(broken, len("broken " + damage)).name
+                target = self.m.root / "objects" / name
+                target.unlink() if damage == "missing" else target.write_bytes(b"x")
+                self.m.keep = 1
+                with patch("mirror.shutil.disk_usage") as usage:
+                    usage.return_value.free = 0
+                    self.assertIn("Not enough free", self.m.sync(force=True))
+                self.assertIn(good, self.copied())
+                self.reopened().verify(good)
+                self.assertEqual(self.m.sync(force=True), "")
+                self.assertEqual(self.copied(), [broken])
+                self.reopened().verify(broken)
 
     def test_unreadable_second_copy_never_blocks_others(self):
         old, locked = self.snap(b"old"), self.snap(b"locked")

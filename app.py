@@ -114,7 +114,7 @@ class Manager:
         self.next_refresh = 0
         self.last_alert = None
         w = window
-        w.title(TITLE + "    •    0.1.0 Beta 6")
+        w.title(TITLE + "    •    0.1.0 Beta 7")
         w.geometry("1020x650")
         w.minsize(850, 550)
         w.option_add("*Font", "{Segoe UI} 10")
@@ -130,7 +130,7 @@ class Manager:
             top, text="Dockwatch", font=("Segoe UI", 20, "bold"), fg="white", bg=NAVY
         ).pack(side="left")
         tk.Label(
-            top, text="  /  TLC SAVE MANAGER     BETA 6", fg="#86e4cf", bg=NAVY
+            top, text="  /  TLC SAVE MANAGER     BETA 7", fg="#86e4cf", bg=NAVY
         ).pack(side="left")
         for name, fn in [
             ("Exit", self.quit),
@@ -750,7 +750,9 @@ class Manager:
             live, rot = self.pair
             try:
                 require_idle()
+                return capture_idle()
             except GameActive as e:
+                # TLC is open, or started partway. Nothing was published.
                 live.observed = rot.observed = None
                 live.wait_start = rot.wait_start = None
                 if auto:
@@ -760,6 +762,9 @@ class Manager:
                     None,
                     None,
                 )
+
+        def capture_idle():
+            live, rot = self.pair
             try:
                 data = live.capture(automatic=auto, title=title)
             except (OSError, Problem) as e:
@@ -770,15 +775,20 @@ class Manager:
             else:
                 live_error = None
             rot.warnings = []
+            started = False
             if rot.live.exists():
                 try:
                     rot.capture(automatic=auto)
+                except GameActive:
+                    # The live snapshot is already safe. The rest follows after exit.
+                    rot.observed = rot.wait_start = None
+                    started = True
                 except (OSError, Problem) as exc:
                     rot.warnings.append("Rotation backup failed: " + str(exc))
             if live_error:
                 raise live_error
-            copied = ""
-            if live.mirror and data:
+            copied = "   •   TLC started. The rest follows after exit." if started else ""
+            if live.mirror and data and not started:
                 failure = live.mirror.sync(force=not auto)
                 if failure:
                     live.warnings.append(failure)
