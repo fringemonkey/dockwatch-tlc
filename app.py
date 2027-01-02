@@ -120,14 +120,16 @@ class Manager:
         self.tray = None
         self.tray_ready = threading.Event()
         self.tray_missing = time.monotonic()
+        self.tray_warned = False
         self.rows = {}
+        self.listed = {}
         self.bad_records = []
         self.config = None
         self.current = None
         self.next_refresh = 0
         self.last_alert = None
         w = window
-        w.title(TITLE + "    •    0.1.0 Beta 9")
+        w.title(TITLE + "    •    0.1.0 Beta 10")
         w.geometry("1020x650")
         w.minsize(850, 550)
         w.option_add("*Font", "{Segoe UI} 10")
@@ -143,7 +145,7 @@ class Manager:
             top, text="Dockwatch", font=("Segoe UI", 20, "bold"), fg="white", bg=NAVY
         ).pack(side="left")
         tk.Label(
-            top, text="  /  TLC SAVE MANAGER     BETA 9", fg="#86e4cf", bg=NAVY
+            top, text="  /  TLC SAVE MANAGER     BETA 10", fg="#86e4cf", bg=NAVY
         ).pack(side="left")
         for name, fn in [
             ("Exit", self.quit),
@@ -259,6 +261,7 @@ class Manager:
             and self.w.state() == "withdrawn"
         ):
             self.w.iconify()
+            self.tray_warned = True
             self.message.set(
                 "Windows is not showing the tray icon, so this window is open instead. "
                 "Backups continue."
@@ -368,13 +371,14 @@ class Manager:
                     pass
             if present and not self.tray_ready.is_set():
                 self.tray_ready.set()
-                if shown:
+                if shown or self.tray_warned:
                     self.jobs.put(
                         lambda: self.message.set(
                             "Windows lost the tray icon. Dockwatch put it back."
                         )
                     )
                 shown = True
+                self.tray_warned = False
             # Retry quickly at first, then stay light on slower PCs.
             quick = not present and time.monotonic() - self.tray_missing < 30
             time.sleep(2 if quick else 30)
@@ -390,6 +394,9 @@ class Manager:
         # A window that started hidden has no title bar to color until now.
         self.w.update_idletasks()
         appearance.title_bar(self.w, self.dark)
+        if self.pair and not self.rows and not getattr(self, "editing", False):
+            # After a hidden start, list snapshots without waiting for a check.
+            self.run(lambda: None, auto=True)
 
     def hide(self):
         if self.tray_ready.is_set():
@@ -701,18 +708,26 @@ class Manager:
     def catalog(self):
         a = self.pair[0]
         rows = {}
+        listed = {}
         self.bad_records = []
         for key in a.keys():
             try:
+                # Records never change once written, so read each one only once.
+                st = (a.snapshots / (key + ".json")).stat()
+                seen = (a.root, key, st.st_mtime_ns, st.st_size)
+                if seen in self.listed:
+                    rows[key] = listed[seen] = self.listed[seen]
+                    continue
                 data = a.read(key)
                 label = data.get("title") or data["mode"]
                 if data.get("slots"):
                     label = "Filtered / " + label
                 if data.get("skipped"):
                     label = "INCOMPLETE / " + label
-                rows[key] = (data["at"][:19].replace("T", "  "), label)
+                rows[key] = listed[seen] = (data["at"][:19].replace("T", "  "), label)
             except (Problem, OSError, ValueError, KeyError, AttributeError, TypeError):
                 self.bad_records.append(f"Unreadable record {key}.json")
+        self.listed = listed
         used = (
             sum(x.stat().st_size for x in a.objects.iterdir())
             if a.objects.exists()
@@ -856,7 +871,7 @@ class Manager:
                                 pass
                             self.last_alert = warnings[0]
                 if auto:
-                    self.due = time.monotonic() + INTERVAL
+                    self.due = max(self.due, time.monotonic() + INTERVAL)
 
             self.jobs.put(finish)
 
@@ -950,11 +965,13 @@ class Manager:
             return
         self.editing = True
         self.status("Automatic checks suspended while this dialog is open.", True)
-        title = simpledialog.askstring(
-            TITLE, "Name a new snapshot of the current saves", parent=self.w
-        )
-        self.editing = False
-        self.due = 0
+        try:
+            title = simpledialog.askstring(
+                TITLE, "Name a new snapshot of the current saves", parent=self.w
+            )
+        finally:
+            self.editing = False
+            self.due = 0
         if self.paused:
             self.status("Automatic checks paused", True)
         elif not self.pair:

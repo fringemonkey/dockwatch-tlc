@@ -36,6 +36,7 @@ class TestTray(unittest.TestCase):
         ui = Manager.__new__(Manager)
         ui.tray_ready = Event()
         ui.tray = Mock()
+        ui.tray_warned = False
         ui.tray_missing = time.monotonic() - age
         ui.message = Mock()
         ui.jobs = Queue()
@@ -283,6 +284,19 @@ class TestHiddenStart(unittest.TestCase):
         ui.tick()
         self.assertEqual(ui.w.state(), "iconic")
         self.assertIn("Backups continue", ui.message.get())
+        # The warning clears even if this is the first time the icon appears.
+        ui.tray = Mock()
+
+        def appear():
+            ui.closing = True
+            return True
+
+        with patch.object(Manager, "tray_present", side_effect=appear), patch(
+            "app.time.sleep"
+        ):
+            ui.keep_tray()
+        ui.jobs.get_nowait()()
+        self.assertIn("put it back", ui.message.get())
 
     def test_first_check_waits_for_sign_in_to_finish(self):
         ui = self.start("good")
@@ -291,6 +305,29 @@ class TestHiddenStart(unittest.TestCase):
         ui.due -= 61
         ui.tick()
         ui.backup.assert_called_once_with(auto=True)
+
+    def test_opening_the_window_lists_snapshots_during_the_wait(self):
+        ui = self.start("good")
+        with patch("safekeep.game_running", return_value=False), patch(
+            "safekeep.time.sleep"
+        ):
+            made = ui.pair[0].capture()
+        due = ui.due
+        ui.show()
+        ui.jobs.get(timeout=10)()
+        self.assertEqual(list(ui.history.get_children()), [made["id"]])
+        self.assertEqual(ui.current, made["id"])
+        self.assertEqual(ui.due, due)
+        self.assertIn("First check", ui.state.get())
+        ui.backup.assert_not_called()
+
+    def test_failed_milestone_dialog_resumes_checks(self):
+        ui = self.start("good")
+        with patch("app.simpledialog.askstring", side_effect=OSError("x")):
+            with self.assertRaises(OSError):
+                ui.milestone()
+        self.assertFalse(ui.editing)
+        self.assertEqual(ui.due, 0)
 
     def test_drive_that_appears_late_is_picked_up(self):
         with patch("app.archives", side_effect=OSError("not ready")):
@@ -512,7 +549,7 @@ class TestBackups(unittest.TestCase):
         blank.write_bytes(b"")
         self.f.write_bytes(b"newer")
         y = self.stable(self.a)
-        mock = SimpleNamespace(pair=(self.a, self.rot))
+        mock = SimpleNamespace(pair=(self.a, self.rot), listed={})
         rows, _ = Manager.catalog(mock)
         self.assertEqual(set(rows), {x["id"], y["id"]})
         self.assertIn(blank.name, mock.bad_records[0])
@@ -584,6 +621,60 @@ class TestBackups(unittest.TestCase):
             self.f.write_bytes(b"updated")
             self.stable(self.a)
             read.assert_called_once_with(self.f)
+
+    def test_restart_with_unchanged_saves_writes_nothing(self):
+        from safekeep import open_live
+
+        x = self.stable(self.a)
+        for automatic in (True, False):
+            with self.subTest(automatic=automatic):
+                again = Archive(self.a.live, self.a.root)
+                with patch("safekeep.open_live", wraps=open_live) as read, patch.object(
+                    again, "_space", wraps=again._space
+                ) as space:
+                    if automatic:
+                        self.assertIsNone(again.capture(True))
+                    self.assertEqual(again.capture(automatic)["files"], x["files"])
+                # Every save was really read, and no room was asked for a copy.
+                self.assertEqual(read.call_count, 2)
+                space.assert_called_once_with(0)
+
+    def test_restart_never_trusts_size_and_date_alone(self):
+        x = self.stable(self.a)
+        st = self.f.stat()
+        self.f.write_bytes(b"Z" * st.st_size)
+        os.utime(self.f, ns=(st.st_atime_ns, st.st_mtime_ns))
+        y = self.stable(Archive(self.a.live, self.a.root))
+        self.assertNotEqual(x["id"], y["id"])
+        out = self.a.stage(y["id"]) / "SaveGames" / self.f.relative_to(self.a.live)
+        self.assertEqual(out.read_bytes(), b"Z" * st.st_size)
+
+    def test_restart_repairs_a_damaged_stored_copy(self):
+        x = self.stable(self.a)
+        obj = self.a._blob(x["files"][0])
+        for damage in (lambda: obj.write_bytes(b"X" * obj.stat().st_size), obj.unlink):
+            damage()
+            with self.assertRaises(Problem):
+                self.a.verify(x["id"])
+            self.stable(Archive(self.a.live, self.a.root))
+            self.a.verify(x["id"])
+
+    def test_list_reads_each_record_once_and_notices_changes(self):
+        self.stable(self.a)
+        ui = Manager.__new__(Manager)
+        ui.pair = (self.a, self.rot)
+        ui.listed = {}
+        first = ui.catalog()
+        with patch.object(self.a, "read", wraps=self.a.read) as read:
+            self.assertEqual(ui.catalog(), first)
+            read.assert_not_called()
+            self.a.capture(title="Crossing")
+            read.reset_mock()
+            self.assertEqual(len(ui.catalog()[0]), 2)
+            read.assert_called_once()
+            (self.a.snapshots / (self.a.keys()[0] + ".json")).write_text("")
+            self.assertEqual(len(ui.catalog()[0]), 1)
+            self.assertEqual(len(ui.bad_records), 1)
 
     def test_junction_skipped(self):
         import subprocess

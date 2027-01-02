@@ -341,6 +341,23 @@ class Archive:
                 "Integrity check failed. Keep the original files and inspect the archive on the PC."
             )
 
+    def _live_chunks(self, src):
+        try:
+            reader = open_live(src)
+        except GameActive:
+            raise
+        except (OSError, Problem) as e:
+            raise SkipFile(str(e)) from e
+        with reader as stream:
+            while True:
+                try:
+                    chunk = stream.read(1024 * 1024)
+                except OSError as e:
+                    raise SkipFile(str(e)) from e
+                if not chunk:
+                    return
+                yield chunk
+
     def _copy(self, rel, st):
         src = check_child(self.live, rel)
         previous = self.previous.get(rel)
@@ -350,26 +367,26 @@ class Archive:
                 return previous
             except (Problem, OSError):
                 pass
+        known = self.recorded.get(rel)
+        if known and (known["bytes"], known["modified_ns"]) == st[:2]:
+            # Probably unchanged since an earlier run. Read the save itself to be
+            # sure, and only write a copy if it or the stored copy differs.
+            h = sha256()
+            for chunk in self._live_chunks(src):
+                h.update(chunk)
+            if h.hexdigest() == known["sha256"]:
+                try:
+                    self._check(known)
+                    return known
+                except (Problem, OSError):
+                    pass
         self._space(st[0])
         tmp = self.scratch / uuid.uuid4().hex
         h = sha256()
         with tmp.open("xb") as out:
-            try:
-                reader = open_live(src)
-            except GameActive:
-                raise
-            except (OSError, Problem) as e:
-                raise SkipFile(str(e)) from e
-            with reader as stream:
-                while True:
-                    try:
-                        chunk = stream.read(1024 * 1024)
-                    except OSError as e:
-                        raise SkipFile(str(e)) from e
-                    if not chunk:
-                        break
-                    h.update(chunk)
-                    out.write(chunk)
+            for chunk in self._live_chunks(src):
+                h.update(chunk)
+                out.write(chunk)
             out.flush()
             os.fsync(out.fileno())
         f = dict(path=rel, bytes=st[0], modified_ns=st[1], sha256=h.hexdigest())
@@ -455,6 +472,7 @@ class Archive:
             )
             self.previous = {f["path"]: f for f in last["files"]} if same else {}
             self.cached = self.verified_scan or {}
+            self.recorded = {f["path"]: f for f in last["files"]} if last else {}
             self.pending = {}
             with workspace(self.root) as self.scratch:
                 files = []

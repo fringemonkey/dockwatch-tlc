@@ -1,19 +1,26 @@
 # Dockwatch / TLC Save Manager
-Windows x64 · 0.1.0 beta 9 · Unofficial community utility for The Last Caretaker
+Windows x64 · 0.1.0 beta 10 · Unofficial community utility for The Last Caretaker
 
-[Download Beta 9 for Windows x64](https://github.com/fringemonkey/dockwatch-tlc/releases/download/v0.1.0-beta.9/Dockwatch-TLC-0.1.0-beta9-win64.zip) | [Report a bug](https://github.com/fringemonkey/dockwatch-tlc/issues/new)
+[Download Beta 10 for Windows x64](https://github.com/fringemonkey/dockwatch-tlc/releases/download/v0.1.0-beta.10/Dockwatch-TLC-0.1.0-beta10-win64.zip) | [Report a bug](https://github.com/fringemonkey/dockwatch-tlc/issues/new)
 
 Dockwatch backs up your local saves after you close the game. You can name milestones, verify backups and recover a copy without overwriting your current game.
 
-## New in Beta 9: start with Windows
+## New in Beta 10: lighter on slower PCs
 
-Suggested by a player. In Settings, check **Start with Windows, in the tray** and choose **Save settings**. Dockwatch then starts hidden when you sign in, waits about a minute, and backs up as usual. The first check reads all your saves, so an older drive may be busy for a while. Click the shield to open it. This is off by default.
+- After a restart, Dockwatch no longer rewrites saves that haven't changed. It reads each save and its stored copy to confirm they match, and writes only what differs. **Back up now** and milestones work the same way.
+- If Dockwatch started hidden, your snapshot list loads as soon as you open the window.
+- Dockwatch reads each snapshot record once per session instead of every few minutes.
+- The missing tray icon warning now clears when the icon comes back.
+
+## Start with Windows
+
+Suggested by a player. In Settings, check **Start with Windows, in the tray** and choose **Save settings**. Dockwatch then starts hidden when you sign in, waits about a minute, and backs up as usual. The first backup reads all your saves, so an older drive may be busy for a while. Click the shield to open it. This is off by default.
 
 - Extract the ZIP to a folder you plan to keep first. To move Dockwatch or switch versions, choose **Exit** in the running copy, then run the new one once. Startup follows the last copy you ran from Beta 9 or later.
 - If setup isn't finished or your settings can't be loaded, the window opens instead of hiding. Other problems, such as a missing backup drive, show as a tray notification.
 - It applies only to your Windows account and needs no administrator rights. Turning it off in Task Manager works too.
 - Before deleting Dockwatch, make sure the box is unchecked and choose **Save settings**, so no startup entry is left behind.
-- Also new: if your settings can't be loaded at first, Dockwatch tries again every 20 seconds. The tray icon no longer tells Windows to hold up signing out.
+- If your settings can't be loaded at first, Dockwatch tries again every 20 seconds. The tray icon no longer tells Windows to hold up signing out.
 - If Windows loses the tray icon, Dockwatch puts it back within about 30 seconds. If Windows still won't show it after about 30 more seconds, a hidden Dockwatch appears on the taskbar with a warning. Backups continue either way.
 
 ## An online copy, by code
