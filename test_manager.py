@@ -321,6 +321,26 @@ class TestHiddenStart(unittest.TestCase):
         self.assertIn("First check", ui.state.get())
         ui.backup.assert_not_called()
 
+    def test_opening_the_window_never_repeats_an_alert(self):
+        ui = self.start("good")
+        ui.tray = Mock()
+        ui.tray_ready.set()
+
+        def full():
+            raise Problem("Low disk space.")
+
+        for _ in range(3):
+            ui.run(full, auto=True)
+            ui.jobs.get(timeout=10)()
+            ui.show()
+            ui.jobs.get(timeout=10)()
+        ui.tray.notify.assert_called_once()
+        ui.run(lambda: "Watching for changes", auto=True)
+        ui.jobs.get(timeout=10)()
+        ui.run(full, auto=True)
+        ui.jobs.get(timeout=10)()
+        self.assertEqual(ui.tray.notify.call_count, 2)
+
     def test_failed_milestone_dialog_resumes_checks(self):
         ui = self.start("good")
         with patch("app.simpledialog.askstring", side_effect=OSError("x")):

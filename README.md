@@ -7,9 +7,9 @@ Dockwatch backs up your local saves after you close the game. You can name miles
 
 ## New in Beta 10: lighter on slower PCs
 
-- After a restart, Dockwatch no longer rewrites saves that haven't changed. It reads each save and its stored copy to confirm they match, and writes only what differs. **Back up now** and milestones work the same way.
+- After a restart, Dockwatch no longer rewrites saves that haven't changed. It reads each save and its stored copy to confirm they match, and skips writing the ones that do. **Back up now** and milestones work the same way.
 - If Dockwatch started hidden, your snapshot list loads as soon as you open the window.
-- Dockwatch reads each snapshot record once per session instead of every few minutes.
+- The snapshot list no longer rereads every snapshot record every few minutes.
 - The missing tray icon warning now clears when the icon comes back.
 
 ## Start with Windows

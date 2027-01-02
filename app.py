@@ -236,7 +236,7 @@ class Manager:
             else:
                 w.after(200, self.settings)
             if hidden and self.pair:
-                # The first check reads every save. Let sign-in finish first.
+                # The first backup reads every save. Let sign-in finish first.
                 self.due = time.monotonic() + 60
                 self.status("First check starts about a minute after sign-in.")
             elif hidden:
@@ -856,7 +856,8 @@ class Manager:
                         + [line for ar in self.pair for line in ar.warnings]
                     )
                 )
-                if not warnings and not error:
+                # Only a real check can show that a problem is over.
+                if result and not warnings and not error:
                     self.last_alert = None
                 if warnings and not error:
                     self.status("  |  ".join(warnings), True)
