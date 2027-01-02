@@ -91,7 +91,7 @@ def set_enabled(on):
 
 
 def refresh():
-    """Follow a moved or updated EXE. Never turns startup on or back on."""
+    """Follow a moved or updated EXE. Never adds an entry or overrides the Windows switch."""
     try:
         saved = _read(RUN)
         if saved and saved != command():
