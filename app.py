@@ -233,7 +233,11 @@ class Manager:
                 self.load()
             else:
                 w.after(200, self.settings)
-            if hidden and not self.pair:
+            if hidden and self.pair:
+                # The first check reads every save. Let sign-in finish first.
+                self.due = time.monotonic() + 60
+                self.status("First check starts about a minute after sign-in.")
+            elif hidden:
                 # Setup or a settings problem needs the user. Never hide it.
                 self.show()
             w.after(150, self.tick)

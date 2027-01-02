@@ -7,7 +7,7 @@ Dockwatch backs up your local saves after you close the game. You can name miles
 
 ## New in Beta 9: start with Windows
 
-Suggested by a player. In Settings, check **Start with Windows, in the tray** and choose **Save settings**. Dockwatch then starts hidden when you sign in and backs up as usual. Click the shield to open it. This is off by default.
+Suggested by a player. In Settings, check **Start with Windows, in the tray** and choose **Save settings**. Dockwatch then starts hidden when you sign in, waits about a minute, and backs up as usual. The first check reads all your saves, so an older drive may be busy for a while. Click the shield to open it. This is off by default.
 
 - Extract the ZIP to a folder you plan to keep first. To move Dockwatch or switch versions, choose **Exit** in the running copy, then run the new one once. Startup follows the last copy you ran from Beta 9 or later.
 - If setup isn't finished or your settings can't be loaded, the window opens instead of hiding. Other problems, such as a missing backup drive, show as a tray notification.

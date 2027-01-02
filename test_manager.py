@@ -284,6 +284,14 @@ class TestHiddenStart(unittest.TestCase):
         self.assertEqual(ui.w.state(), "iconic")
         self.assertIn("Backups continue", ui.message.get())
 
+    def test_first_check_waits_for_sign_in_to_finish(self):
+        ui = self.start("good")
+        ui.tick()
+        ui.backup.assert_not_called()
+        ui.due -= 61
+        ui.tick()
+        ui.backup.assert_called_once_with(auto=True)
+
     def test_drive_that_appears_late_is_picked_up(self):
         with patch("app.archives", side_effect=OSError("not ready")):
             ui = self.start("good")
