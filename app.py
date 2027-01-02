@@ -371,7 +371,9 @@ class Manager:
                         )
                     )
                 shown = True
-            time.sleep(5 if present else 2)
+            # Retry quickly at first, then stay light on slower PCs.
+            quick = not present and time.monotonic() - self.tray_missing < 30
+            time.sleep(2 if quick else 30)
 
     def wait_for_tray(self, timeout=30):
         # Explorer may still be initializing during the first Windows login.

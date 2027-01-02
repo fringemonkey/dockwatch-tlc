@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 import os
+import time
 from pathlib import Path
 from queue import Queue
 from unittest.mock import Mock, patch
@@ -30,15 +31,16 @@ class TestAppearance(unittest.TestCase):
 
 
 class TestTray(unittest.TestCase):
-    def keep(self, answers):
+    def keep(self, answers, age=0):
         """Run the icon keeper against scripted Windows answers, then stop it."""
         ui = Manager.__new__(Manager)
         ui.tray_ready = Event()
         ui.tray = Mock()
-        ui.tray_missing = None
+        ui.tray_missing = time.monotonic() - age
         ui.message = Mock()
         ui.jobs = Queue()
         ready = []
+        self.waits = []
 
         def present():
             answer = answers.pop(0)
@@ -47,7 +49,11 @@ class TestTray(unittest.TestCase):
             return answer
 
         with patch.object(Manager, "tray_present", side_effect=present), patch(
-            "app.time.sleep", side_effect=lambda _: ready.append(ui.tray_ready.is_set())
+            "app.time.sleep",
+            side_effect=lambda s: (
+                ready.append(ui.tray_ready.is_set()),
+                self.waits.append(s),
+            ),
         ):
             ui.keep_tray()
         return ui, ready
@@ -61,12 +67,17 @@ class TestTray(unittest.TestCase):
     def test_refused_icon_is_retried(self):
         ui, ready = self.keep([False, False, False, True])
         self.assertEqual(ready, [False, True])
+        self.assertEqual(self.waits, [2, 30])
         self.assertTrue(ui.jobs.empty())
+
+    def test_long_missing_icon_is_checked_rarely(self):
+        self.keep([False] * 4, age=31)
+        self.assertEqual(self.waits, [30, 30])
 
     def test_lost_icon_is_put_back_and_reported(self):
         ui, ready = self.keep([True, False, False, False, True])
         self.assertEqual(ready, [True, False, True])
-        self.assertIsNotNone(ui.tray_missing)
+        self.assertEqual(self.waits, [30, 2, 30])
         ui.jobs.get_nowait()()
         self.assertIn("put it back", ui.message.set.call_args[0][0])
 
