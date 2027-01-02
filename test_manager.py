@@ -2,7 +2,8 @@ import tempfile
 import unittest
 import os
 from pathlib import Path
-from unittest.mock import patch
+from queue import Queue
+from unittest.mock import Mock, patch
 
 import mirror
 import online
@@ -29,55 +30,52 @@ class TestAppearance(unittest.TestCase):
 
 
 class TestTray(unittest.TestCase):
-    def test_wait_for_delayed_tray_and_timeout(self):
+    def keep(self, answers):
+        """Run the icon keeper against scripted Windows answers, then stop it."""
+        ui = Manager.__new__(Manager)
+        ui.tray_ready = Event()
+        ui.tray = Mock()
+        ui.tray_missing = None
+        ui.message = Mock()
+        ui.jobs = Queue()
+        ready = []
+
+        def present():
+            answer = answers.pop(0)
+            if not answers:
+                ui.closing = True
+            return answer
+
+        with patch.object(Manager, "tray_present", side_effect=present), patch(
+            "app.time.sleep", side_effect=lambda _: ready.append(ui.tray_ready.is_set())
+        ):
+            ui.keep_tray()
+        return ui, ready
+
+    def test_timeout(self):
         ui = Manager.__new__(Manager)
         ui.tray_ready = Event()
         with self.assertRaisesRegex(TimeoutError, "Tray icon"):
             ui.wait_for_tray(0)
-        with patch("app.pystray.Icon") as icon:
-            callbacks = []
-            started = Event()
 
-            def run(setup):
-                callbacks.append(setup)
-                started.set()
+    def test_refused_icon_is_retried(self):
+        ui, ready = self.keep([False, False, False, True])
+        self.assertEqual(ready, [False, True])
+        self.assertTrue(ui.jobs.empty())
 
-            icon.return_value.run.side_effect = run
-            ui.start_tray()
-            self.assertTrue(started.wait(5))
-            self.assertFalse(ui.tray_ready.is_set())
-            callbacks[0](icon.return_value)
-            self.assertTrue(icon.return_value.visible)
-            ui.wait_for_tray(0)
+    def test_lost_icon_is_put_back_and_reported(self):
+        ui, ready = self.keep([True, False, False, False, True])
+        self.assertEqual(ready, [True, False, True])
+        self.assertIsNotNone(ui.tray_missing)
+        ui.jobs.get_nowait()()
+        self.assertIn("put it back", ui.message.set.call_args[0][0])
 
-
-    def test_refused_icon_is_retried_and_sign_out_is_allowed(self):
-        import app
-
+    def test_sign_out_is_allowed(self):
         ui = Manager.__new__(Manager)
-        ui.tray_ready = Event()
-        answers = [0, 0, 1]
-        with patch("app.pystray.Icon") as icon, patch(
-            "app.tray_api.Shell_NotifyIcon"
-        ) as api, patch("app.time.sleep") as pause:
-            tray = icon.return_value
-            tray._message_handlers = {}
-            shown = []
-
-            class Fake:
-                def __setattr__(self, name, value):
-                    shown.append(value)
-                    if value:
-                        api.errcheck(answers.pop(0), None, (app.tray_api.NIM_ADD,))
-
-            started = Event()
-            tray.run.side_effect = lambda setup: (setup(Fake()), started.set())
+        with patch("app.pystray.Icon") as icon:
+            icon.return_value._message_handlers = {}
             ui.start_tray()
-            self.assertTrue(started.wait(5))
-            self.assertEqual(shown, [True, False, True, False, True])
-            self.assertEqual(pause.call_count, 2)
-            self.assertTrue(ui.tray_ready.is_set())
-            self.assertEqual(tray._message_handlers[0x11](0, 0), 1)
+            self.assertEqual(ui.tray._message_handlers[0x11](0, 0), 1)
 
 
 class TestStartup(unittest.TestCase):
@@ -269,7 +267,11 @@ class TestHiddenStart(unittest.TestCase):
         self.assertEqual(ui.w.state(), "withdrawn")
         ui.tray_ready.clear()
         ui.check_tray()
+        self.assertEqual(ui.w.state(), "withdrawn")
+        ui.tray_missing -= 31
+        ui.tick()
         self.assertEqual(ui.w.state(), "iconic")
+        self.assertIn("Backups continue", ui.message.get())
 
     def test_drive_that_appears_late_is_picked_up(self):
         with patch("app.archives", side_effect=OSError("not ready")):

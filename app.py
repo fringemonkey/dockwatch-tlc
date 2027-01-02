@@ -119,6 +119,7 @@ class Manager:
         self.due = 0
         self.tray = None
         self.tray_ready = threading.Event()
+        self.tray_missing = time.monotonic()
         self.rows = {}
         self.bad_records = []
         self.config = None
@@ -232,9 +233,7 @@ class Manager:
                 self.load()
             else:
                 w.after(200, self.settings)
-            if hidden and self.pair:
-                w.after(30000, self.check_tray)
-            elif hidden:
+            if hidden and not self.pair:
                 # Setup or a settings problem needs the user. Never hide it.
                 self.show()
             w.after(150, self.tick)
@@ -250,8 +249,16 @@ class Manager:
 
     def check_tray(self):
         # Without a tray icon, a hidden window could not be reopened.
-        if not self.tray_ready.is_set() and self.w.state() == "withdrawn":
+        if (
+            not self.tray_ready.is_set()
+            and time.monotonic() - self.tray_missing > 30
+            and self.w.state() == "withdrawn"
+        ):
             self.w.iconify()
+            self.message.set(
+                "Windows is not showing the tray icon, so this window is open instead. "
+                "Backups continue."
+            )
 
     def enable(self, enabled):
         for b in self.controls:
@@ -320,32 +327,51 @@ class Manager:
         WM_QUERYENDSESSION = 0x11
         self.tray._message_handlers[WM_QUERYENDSESSION] = lambda w, l: 1
 
-        added = [True]
-
-        def check(result, function, args):
-            # Windows can refuse a new icon while it is busy after sign-in.
-            if args[0] == tray_api.NIM_ADD:
-                added[0] = bool(result)
-            return result
-
-        tray_api.Shell_NotifyIcon.errcheck = check
-
         def setup(icon):
-            # pystray runs this on a thread that would outlive a failed main thread.
-            while threading.main_thread().is_alive() and not getattr(
-                self, "closing", False
-            ):
-                try:
-                    icon.visible = True
-                    if added[0]:
-                        self.tray_ready.set()
-                        return
-                    icon.visible = False
-                except OSError:
-                    pass
-                time.sleep(2)
+            threading.Thread(target=self.keep_tray, daemon=True).start()
 
         threading.Thread(target=self.tray.run, args=(setup,), daemon=True).start()
+
+    def tray_present(self):
+        # Windows refuses to modify an icon that it is not showing.
+        t = self.tray
+        return bool(
+            tray_api.Shell_NotifyIcon(
+                tray_api.NIM_MODIFY,
+                tray_api.NOTIFYICONDATAW(
+                    cbSize=ctypes.sizeof(tray_api.NOTIFYICONDATAW),
+                    hWnd=t._hwnd,
+                    hID=id(t),
+                    uFlags=0,
+                ),
+            )
+        )
+
+    def keep_tray(self):
+        """Add the icon, and put it back whenever Windows loses it."""
+        shown = False
+        while not getattr(self, "closing", False):
+            present = self.tray_present()
+            if not present:
+                if self.tray_ready.is_set():
+                    self.tray_missing = time.monotonic()
+                    self.tray_ready.clear()
+                try:
+                    self.tray.visible = False
+                    self.tray.visible = True
+                    present = self.tray_present()
+                except OSError:
+                    pass
+            if present and not self.tray_ready.is_set():
+                self.tray_ready.set()
+                if shown:
+                    self.jobs.put(
+                        lambda: self.message.set(
+                            "Windows lost the tray icon. Dockwatch put it back."
+                        )
+                    )
+                shown = True
+            time.sleep(5 if present else 2)
 
     def wait_for_tray(self, timeout=30):
         # Explorer may still be initializing during the first Windows login.
@@ -370,9 +396,9 @@ class Manager:
             self.message.set("Wait for the current operation to finish before exiting.")
             self.show()
             return
+        self.closing = True
         if self.tray and self.tray_ready.is_set():
             self.tray.stop()
-        self.closing = True
         online.stop_all()
         self.w.destroy()
 
@@ -644,6 +670,7 @@ class Manager:
                 self, "editing", False
             ):
                 self.apply_theme("System")
+        self.check_tray()
         while not self.jobs.empty():
             self.jobs.get()()
             if getattr(self, "closing", False):

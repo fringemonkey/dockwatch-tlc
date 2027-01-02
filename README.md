@@ -14,6 +14,7 @@ Suggested by a player. In Settings, check **Start with Windows, in the tray** an
 - It applies only to your Windows account and needs no administrator rights. Turning it off in Task Manager works too.
 - Before deleting Dockwatch, make sure the box is unchecked and choose **Save settings**, so no startup entry is left behind.
 - Also new: if your settings can't be loaded at first, Dockwatch tries again every 20 seconds. The tray icon no longer tells Windows to hold up signing out.
+- If Windows loses the tray icon, Dockwatch puts it back within a few seconds. If Windows won't show it for about 30 seconds, a hidden Dockwatch appears on the taskbar with a warning. Backups continue either way.
 
 ## An online copy, by code
 
