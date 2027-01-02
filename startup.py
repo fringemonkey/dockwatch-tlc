@@ -1,5 +1,6 @@
-"""Start with Windows for the current user. The Run entry itself is the only record."""
+"""Start with Windows for the current user. Nothing is stored in settings.json."""
 
+import os
 import sys
 import tempfile
 import winreg
@@ -14,7 +15,7 @@ RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
 APPROVED = (
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
 )
-LONGEST = 260  # Windows ignores longer Run commands.
+LONGEST = 260  # Microsoft's documented limit for a Run command.
 
 
 def _read(key):
@@ -26,6 +27,8 @@ def _read(key):
 
 
 def _delete(key):
+    if _read(key) is None:
+        return
     try:
         with winreg.OpenKey(
             winreg.HKEY_CURRENT_USER, key, 0, winreg.KEY_SET_VALUE
@@ -62,7 +65,11 @@ def command():
 
 def enabled():
     try:
-        if not _read(RUN):
+        saved = _read(RUN)
+        # An entry for a deleted or moved EXE starts nothing.
+        if not isinstance(saved, str) or not os.path.isfile(
+            saved.removesuffix(" " + FLAG).strip('"')
+        ):
             return False
         switch = _read(APPROVED)
         # An odd first byte means the user turned it off in Windows.

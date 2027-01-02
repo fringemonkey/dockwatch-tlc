@@ -1,4 +1,4 @@
-"""Windows desktop client. All archive I/O is serialized on one worker."""
+"""Windows desktop client. Backups run one at a time on a worker thread."""
 
 import ctypes
 import json
@@ -19,6 +19,7 @@ import mirror
 import online
 import pystray
 import startup
+from pystray._util import win32 as tray_api
 from safekeep import (
     GameActive,
     require_idle,
@@ -315,9 +316,34 @@ class Manager:
             ),
         )
 
+        # pystray answers 0 to unknown messages, which would refuse a sign-out.
+        WM_QUERYENDSESSION = 0x11
+        self.tray._message_handlers[WM_QUERYENDSESSION] = lambda w, l: 1
+
+        added = [True]
+
+        def check(result, function, args):
+            # Windows can refuse a new icon while it is busy after sign-in.
+            if args[0] == tray_api.NIM_ADD:
+                added[0] = bool(result)
+            return result
+
+        tray_api.Shell_NotifyIcon.errcheck = check
+
         def setup(icon):
-            icon.visible = True
-            self.tray_ready.set()
+            # pystray runs this on a thread that would outlive a failed main thread.
+            while threading.main_thread().is_alive() and not getattr(
+                self, "closing", False
+            ):
+                try:
+                    icon.visible = True
+                    if added[0]:
+                        self.tray_ready.set()
+                        return
+                    icon.visible = False
+                except OSError:
+                    pass
+                time.sleep(2)
 
         threading.Thread(target=self.tray.run, args=(setup,), daemon=True).start()
 
@@ -413,6 +439,7 @@ class Manager:
                     row=i * 2 + 1, column=1, padx=(0, 16)
                 )
         original = self.theme
+        before = self.config
         theme = tk.StringVar(value=original)
 
         def preview():
@@ -510,7 +537,10 @@ class Manager:
         )
 
         def cancel():
-            self.apply_theme(original)
+            # The saved theme, if Save got that far before a problem.
+            self.apply_theme(
+                original if self.config is before else self.config.get("theme", original)
+            )
             t.destroy()
 
         t.protocol("WM_DELETE_WINDOW", cancel)
@@ -546,7 +576,8 @@ class Manager:
                 a.root.mkdir(parents=True, exist_ok=True)
                 atomic_json(CONFIG, cfg)
                 self.activate(cfg, strict=False)
-                if start.get() != starts:
+                # Off also clears an entry that Windows has switched off.
+                if start.get() != starts or not start.get():
                     try:
                         startup.set_enabled(start.get())
                     except Problem as e:
@@ -1177,7 +1208,10 @@ if __name__ == "__main__":
         if not lock or ctypes.get_last_error() == 183:
             if not hidden:
                 messagebox.showinfo(
-                    TITLE, "Check the system tray for the running copy of Dockwatch."
+                    TITLE,
+                    "Dockwatch is already running. Open it from the shield in the "
+                    "system tray.\n\nTo switch to a different version, choose Exit in "
+                    "the running copy, then open the new one.",
                 )
         else:
             startup.refresh()

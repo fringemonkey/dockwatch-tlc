@@ -51,6 +51,35 @@ class TestTray(unittest.TestCase):
             ui.wait_for_tray(0)
 
 
+    def test_refused_icon_is_retried_and_sign_out_is_allowed(self):
+        import app
+
+        ui = Manager.__new__(Manager)
+        ui.tray_ready = Event()
+        answers = [0, 0, 1]
+        with patch("app.pystray.Icon") as icon, patch(
+            "app.tray_api.Shell_NotifyIcon"
+        ) as api, patch("app.time.sleep") as pause:
+            tray = icon.return_value
+            tray._message_handlers = {}
+            shown = []
+
+            class Fake:
+                def __setattr__(self, name, value):
+                    shown.append(value)
+                    if value:
+                        api.errcheck(answers.pop(0), None, (app.tray_api.NIM_ADD,))
+
+            started = Event()
+            tray.run.side_effect = lambda setup: (setup(Fake()), started.set())
+            ui.start_tray()
+            self.assertTrue(started.wait(5))
+            self.assertEqual(shown, [True, False, True, False, True])
+            self.assertEqual(pause.call_count, 2)
+            self.assertTrue(ui.tray_ready.is_set())
+            self.assertEqual(tray._message_handlers[0x11](0, 0), 1)
+
+
 class TestStartup(unittest.TestCase):
     def setUp(self):
         import uuid
@@ -61,12 +90,16 @@ class TestStartup(unittest.TestCase):
         for key in [base] + self.keys:
             winreg.CreateKey(winreg.HKEY_CURRENT_USER, key).Close()
             self.addCleanup(winreg.DeleteKey, winreg.HKEY_CURRENT_USER, key)
-        self.exe = "C:\\Some Folder\\Dockwatch-TLC.exe"
+        tmp = tempfile.TemporaryDirectory(prefix="Some Folder ")
+        self.addCleanup(tmp.cleanup)
+        self.exe = str(Path(tmp.name) / "Dockwatch-TLC.exe")
+        Path(self.exe).touch()
         for p in (
             patch("startup.RUN", self.keys[0]),
             patch("startup.APPROVED", self.keys[1]),
             patch("startup.sys.frozen", True, create=True),
             patch("startup.sys.executable", self.exe),
+            patch("startup.tempfile.gettempdir", return_value="C:\\Elsewhere\\Temp"),
         ):
             p.start()
             self.addCleanup(p.stop)
@@ -121,7 +154,7 @@ class TestStartup(unittest.TestCase):
 
         startup.set_enabled(True)
         saved = startup._read(startup.RUN)
-        inside_zip = str(Path(tempfile.gettempdir()) / "Temp1_x.zip" / "D.exe")
+        inside_zip = "C:\\Elsewhere\\Temp\\Temp1_x.zip\\D.exe"
         for exe in (inside_zip, "C:\\" + "x" * 250 + "\\D.exe"):
             with self.subTest(exe=exe), patch("startup.sys.executable", exe):
                 with self.assertRaises(Problem):
@@ -130,6 +163,61 @@ class TestStartup(unittest.TestCase):
                 self.assertEqual(startup._read(startup.RUN), saved)
         with patch("startup.sys.frozen", False), self.assertRaises(Problem):
             startup.set_enabled(True)
+
+    def test_entry_for_a_deleted_program_is_not_on(self):
+        import startup
+
+        startup.set_enabled(True)
+        Path(self.exe).unlink()
+        self.assertFalse(startup.enabled())
+
+    def save_settings(self, tick):
+        """Open the real dialog, set the startup box and choose Save settings."""
+        import tkinter as tk
+
+        folder = Path(tempfile.mkdtemp(dir=Path(self.exe).parent))
+        w = tk.Tk()
+        w.withdraw()
+        ui = Manager(w, True)
+        ui.config = fixture(folder)
+
+        def find(kind, text, parent):
+            for child in parent.winfo_children():
+                if child.winfo_class() == kind and text in child["text"]:
+                    return child
+                if found := find(kind, text, child):
+                    return found
+
+        def act(dialog):
+            box = find("TCheckbutton", "Start with Windows", dialog)
+            if box.instate(["selected"]) != tick:
+                box.invoke()
+            find("TButton", "Save settings", dialog).invoke()
+            self.assertFalse(dialog.winfo_exists())
+
+        with patch("app.CONFIG", folder / "settings.json"), patch.object(
+            w, "wait_window", act
+        ):
+            ui.settings()
+        # Tk variables attach to the first open root, so leave none behind.
+        w.destroy()
+
+    def test_settings_dialog_turns_it_on_and_off(self):
+        import startup
+
+        self.save_settings(True)
+        self.assertTrue(startup.enabled())
+        self.save_settings(False)
+        self.assertIsNone(startup._read(startup.RUN))
+
+    def test_saving_clears_an_entry_windows_switched_off(self):
+        import startup
+
+        startup.set_enabled(True)
+        self.windows_switch(3)
+        self.save_settings(False)
+        self.assertIsNone(startup._read(startup.RUN))
+        self.assertIsNone(startup._read(startup.APPROVED))
 
     def test_windows_refusal_is_explained(self):
         import startup

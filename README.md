@@ -7,12 +7,13 @@ Dockwatch backs up your local saves after you close the game. You can name miles
 
 ## New in Beta 9: start with Windows
 
-Suggested by a player. In Settings, check **Start with Windows, in the tray**. Dockwatch then starts hidden when you sign in and backs up as usual. Click the shield to open it. This is off by default.
+Suggested by a player. In Settings, check **Start with Windows, in the tray** and choose **Save settings**. Dockwatch then starts hidden when you sign in and backs up as usual. Click the shield to open it. This is off by default.
 
-- Extract the ZIP to a folder you plan to keep first. If you move Dockwatch or switch to a newer version, run it once from the new place and the startup entry follows.
-- If setup isn't finished or your settings can't be loaded, the window opens instead of hiding.
+- Extract the ZIP to a folder you plan to keep first. To move Dockwatch or switch versions, choose **Exit** in the running copy, then run the new one once. Startup follows the copy you ran last.
+- If setup isn't finished or your settings can't be loaded, the window opens instead of hiding. Other problems, such as a missing backup drive, show as a tray notification.
 - It applies only to your Windows account and needs no administrator rights. Turning it off in Task Manager works too.
-- Before deleting Dockwatch, uncheck it so no startup entry is left behind.
+- Before deleting Dockwatch, make sure the box is unchecked and choose **Save settings**, so no startup entry is left behind.
+- Also new: if your settings can't be loaded at first, Dockwatch tries again every 20 seconds. The tray icon no longer tells Windows to hold up signing out.
 
 ## An online copy, by code
 
@@ -31,9 +32,8 @@ If someone you know runs a Dockwatch server, they can give you your own code. Wi
 
 This is an extra copy. Keep your local backups.
 
-## Fixed since Beta 6
+## Fixed in Beta 8
 
-(Beta 7 was not released.)
 - Starting TLC during a backup no longer shows an error. Dockwatch stops reading your saves, and automatic backups pick up again after you exit.
 - On a full drive, the second copy no longer counts a snapshot with missing files as a good one when it removes older snapshots.
 
@@ -69,7 +69,7 @@ Stop using Beta 1. Its reader can block save replacement on Windows. Automatic b
 2. Confirm the Voyage SaveGames folder in Settings. The default is your Windows user folder followed by AppData\Local\Voyage\Saved\SaveGames. Browse if yours lives elsewhere. The manager also checks the adjacent SaveGameBackups folder if present.
 3. Pick a local destination outside the game folders. Dockwatch creates a Dockwatch Backups folder there. Use a dedicated folder per Windows user. Keep an independent copy on another drive.
 4. Close TLC and wait for Steam sync to finish. Click Back up now and then Verify snapshot. Check the profile path and slot timestamps. New milestone takes a named snapshot of the current saves.
-5. Use Hide to tray while playing. Click the shield or choose Open Dockwatch from its menu. Exit or closing the window stops checks until you open Dockwatch again. Launch it yourself each session, or turn on **Start with Windows, in the tray** in Settings.
+5. Use Hide to tray while playing. Click the shield or choose Open Dockwatch from its menu. Exit or closing the window stops checks until you open Dockwatch again. Launch it yourself each session, or turn on **Start with Windows, in the tray** in Settings to have it start each time you sign in.
 
 The first automatic snapshot needs two stable checks. Automatic polling runs about every 20 seconds. Fast overwrites can be missed. All profiles and account files in SaveGames are included, so treat archives as private. Unchanged files share storage. The default 20 GiB cap covers shared file data, excluding metadata and recovery copies. At the cap, unique new data pauses until you raise the limit or switch folders. A separate reserve keeps 5 GiB free. No automatic deletion from the archive. Keep the entire archive together. Changing locations leaves earlier archives in place. Browse to their parent folder to reopen them.
 
@@ -83,7 +83,7 @@ The app never installs a save. For manual recovery, first close the game, indepe
 
 ## Feedback and license
 Send feedback through [GitHub Issues](https://github.com/fringemonkey/dockwatch-tlc/issues). The manager is MIT licensed. Bundled dependencies retain their own licenses.
-Test with disposable saves first. Report the app version, Windows version, steps and exact error text. Redact usernames and Steam IDs. Do not post save archives. Settings live in %LOCALAPPDATA%\DockwatchTLC\settings.json. There is no telemetry.
+Test with disposable saves first. Report the app version, Windows version, steps and exact error text. Redact usernames and Steam IDs. Do not post save archives. Settings live in %LOCALAPPDATA%\DockwatchTLC\settings.json. Do not attach that file, because it holds your online code if you have one. Start with Windows is a startup entry for your Windows account instead. There is no telemetry.
 
 ## Building from source
 Use Python 3.12 x64 with Tk on Windows. Run these commands from this repository.
@@ -92,4 +92,4 @@ Use Python 3.12 x64 with Tk on Windows. Run these commands from this repository.
     .venv\Scripts\python -m pip install -r requirements.txt
     .venv\Scripts\python build_beta.py
 
-The build runs the unit tests and the packaged --self-test on temporary saves. Output goes to dist. The tray uses pystray 0.19.5 from https://github.com/moses-palmer/pystray. Tcl terms are from https://github.com/tcltk/tcl/blob/core-8-6-branch/license.terms. See licenses in the ZIP.
+The build runs the unit tests and the packaged --self-test on temporary saves. Output goes to dist. The tray uses pystray 0.19.5 (LGPL-3.0) from https://github.com/moses-palmer/pystray. To use a modified pystray, install it in the virtual environment and build again. Tcl terms are from https://github.com/tcltk/tcl/blob/core-8-6-branch/license.terms. See licenses in the ZIP.
