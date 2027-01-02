@@ -1,11 +1,20 @@
 # Dockwatch / TLC Save Manager
-Windows x64 · 0.1.0 beta 8 · Unofficial community utility for The Last Caretaker
+Windows x64 · 0.1.0 beta 9 · Unofficial community utility for The Last Caretaker
 
-[Download Beta 8 for Windows x64](https://github.com/fringemonkey/dockwatch-tlc/releases/download/v0.1.0-beta.8/Dockwatch-TLC-0.1.0-beta8-win64.zip) | [Report a bug](https://github.com/fringemonkey/dockwatch-tlc/issues/new)
+[Download Beta 9 for Windows x64](https://github.com/fringemonkey/dockwatch-tlc/releases/download/v0.1.0-beta.9/Dockwatch-TLC-0.1.0-beta9-win64.zip) | [Report a bug](https://github.com/fringemonkey/dockwatch-tlc/issues/new)
 
 Dockwatch backs up your local saves after you close the game. You can name milestones, verify backups and recover a copy without overwriting your current game.
 
-## New in Beta 8: an online copy, by code
+## New in Beta 9: start with Windows
+
+Suggested by a player. In Settings, check **Start with Windows, in the tray**. Dockwatch then starts hidden when you sign in and backs up as usual. Click the shield to open it. This is off by default.
+
+- Extract the ZIP to a folder you plan to keep first. If you move Dockwatch or switch to a newer version, run it once from the new place and the startup entry follows.
+- If setup isn't finished or your settings can't be loaded, the window opens instead of hiding.
+- It applies only to your Windows account and needs no administrator rights. Turning it off in Task Manager works too.
+- Before deleting Dockwatch, uncheck it so no startup entry is left behind.
+
+## An online copy, by code
 
 If someone you know runs a Dockwatch server, they can give you your own code. Without one this stays off and Dockwatch never connects to the internet. The first server is small, private and invite-only, so there is nothing to sign up for.
 
@@ -60,7 +69,7 @@ Stop using Beta 1. Its reader can block save replacement on Windows. Automatic b
 2. Confirm the Voyage SaveGames folder in Settings. The default is your Windows user folder followed by AppData\Local\Voyage\Saved\SaveGames. Browse if yours lives elsewhere. The manager also checks the adjacent SaveGameBackups folder if present.
 3. Pick a local destination outside the game folders. Dockwatch creates a Dockwatch Backups folder there. Use a dedicated folder per Windows user. Keep an independent copy on another drive.
 4. Close TLC and wait for Steam sync to finish. Click Back up now and then Verify snapshot. Check the profile path and slot timestamps. New milestone takes a named snapshot of the current saves.
-5. Use Hide to tray while playing. Click the shield or choose Open Dockwatch from its menu. Exit or closing the window stops checks. Launch the app yourself each session.
+5. Use Hide to tray while playing. Click the shield or choose Open Dockwatch from its menu. Exit or closing the window stops checks until you open Dockwatch again. Launch it yourself each session, or turn on **Start with Windows, in the tray** in Settings.
 
 The first automatic snapshot needs two stable checks. Automatic polling runs about every 20 seconds. Fast overwrites can be missed. All profiles and account files in SaveGames are included, so treat archives as private. Unchanged files share storage. The default 20 GiB cap covers shared file data, excluding metadata and recovery copies. At the cap, unique new data pauses until you raise the limit or switch folders. A separate reserve keeps 5 GiB free. No automatic deletion from the archive. Keep the entire archive together. Changing locations leaves earlier archives in place. Browse to their parent folder to reopen them.
 

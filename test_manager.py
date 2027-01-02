@@ -51,6 +51,149 @@ class TestTray(unittest.TestCase):
             ui.wait_for_tray(0)
 
 
+class TestStartup(unittest.TestCase):
+    def setUp(self):
+        import uuid
+        import winreg
+
+        base = "Software\\DockwatchTLC-test-" + uuid.uuid4().hex
+        self.keys = [base + "\\Run", base + "\\Approved"]
+        for key in [base] + self.keys:
+            winreg.CreateKey(winreg.HKEY_CURRENT_USER, key).Close()
+            self.addCleanup(winreg.DeleteKey, winreg.HKEY_CURRENT_USER, key)
+        self.exe = "C:\\Some Folder\\Dockwatch-TLC.exe"
+        for p in (
+            patch("startup.RUN", self.keys[0]),
+            patch("startup.APPROVED", self.keys[1]),
+            patch("startup.sys.frozen", True, create=True),
+            patch("startup.sys.executable", self.exe),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def windows_switch(self, first):
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, self.keys[1], 0, winreg.KEY_SET_VALUE
+        ) as k:
+            winreg.SetValueEx(
+                k, "DockwatchTLC", 0, winreg.REG_BINARY, bytes([first]) + bytes(11)
+            )
+
+    def test_on_and_off(self):
+        import startup
+
+        self.assertFalse(startup.enabled())
+        startup.set_enabled(False)
+        startup.set_enabled(True)
+        self.assertTrue(startup.enabled())
+        self.assertEqual(startup._read(startup.RUN), f'"{self.exe}" --tray')
+        startup.set_enabled(False)
+        self.assertFalse(startup.enabled())
+        self.assertIsNone(startup._read(startup.RUN))
+
+    def test_respects_windows_switch(self):
+        import startup
+
+        startup.set_enabled(True)
+        self.windows_switch(2)
+        self.assertTrue(startup.enabled())
+        self.windows_switch(3)
+        self.assertFalse(startup.enabled())
+        startup.refresh()
+        self.assertFalse(startup.enabled())
+        startup.set_enabled(True)
+        self.assertTrue(startup.enabled())
+
+    def test_refresh_follows_a_new_version_only_when_on(self):
+        import startup
+
+        startup.refresh()
+        self.assertIsNone(startup._read(startup.RUN))
+        startup.set_enabled(True)
+        with patch("startup.sys.executable", "D:\\New\\Dockwatch-TLC.exe"):
+            startup.refresh()
+            self.assertIn("D:\\New", startup._read(startup.RUN))
+
+    def test_refuses_places_windows_cannot_start(self):
+        import startup
+
+        startup.set_enabled(True)
+        saved = startup._read(startup.RUN)
+        inside_zip = str(Path(tempfile.gettempdir()) / "Temp1_x.zip" / "D.exe")
+        for exe in (inside_zip, "C:\\" + "x" * 250 + "\\D.exe"):
+            with self.subTest(exe=exe), patch("startup.sys.executable", exe):
+                with self.assertRaises(Problem):
+                    startup.set_enabled(True)
+                startup.refresh()
+                self.assertEqual(startup._read(startup.RUN), saved)
+        with patch("startup.sys.frozen", False), self.assertRaises(Problem):
+            startup.set_enabled(True)
+
+    def test_windows_refusal_is_explained(self):
+        import startup
+
+        with patch("startup._write", side_effect=PermissionError("denied")):
+            with self.assertRaisesRegex(Problem, "did not allow"):
+                startup.set_enabled(True)
+
+
+class TestHiddenStart(unittest.TestCase):
+    def start(self, config=None):
+        import json
+        import tkinter as tk
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.config = Path(tmp.name) / "settings.json"
+        if config == "good":
+            config = json.dumps(fixture(Path(tmp.name)))
+        if config is not None:
+            self.config.write_text(config, encoding="utf8")
+        for p in (
+            patch("app.CONFIG", self.config),
+            patch("app.Manager.start_tray"),
+            patch("app.Manager.settings"),
+            patch("app.Manager.backup"),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+        w = tk.Tk()
+        w.withdraw()
+        w.attributes("-alpha", 0)
+        self.addCleanup(w.destroy)
+        return Manager(w, hidden=True)
+
+    def test_hidden_only_when_it_can_back_up(self):
+        for config, state in (
+            ("good", "withdrawn"),
+            (None, "normal"),
+            ("{broken", "normal"),
+        ):
+            with self.subTest(config=config):
+                self.assertEqual(self.start(config).w.state(), state)
+
+    def test_missing_tray_never_strands_the_window(self):
+        ui = self.start("good")
+        ui.tray_ready.set()
+        ui.check_tray()
+        self.assertEqual(ui.w.state(), "withdrawn")
+        ui.tray_ready.clear()
+        ui.check_tray()
+        self.assertEqual(ui.w.state(), "iconic")
+
+    def test_drive_that_appears_late_is_picked_up(self):
+        with patch("app.archives", side_effect=OSError("not ready")):
+            ui = self.start("good")
+            self.assertIsNone(ui.pair)
+        ui.tick()
+        self.assertIsNone(ui.pair)
+        ui.due = 0
+        ui.tick()
+        self.assertTrue(ui.pair)
+
+
 class TestBackups(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

@@ -18,6 +18,7 @@ import appearance
 import mirror
 import online
 import pystray
+import startup
 from safekeep import (
     GameActive,
     require_idle,
@@ -108,7 +109,7 @@ def stamp(t):
 
 
 class Manager:
-    def __init__(self, window, smoke=False):
+    def __init__(self, window, smoke=False, hidden=False):
         self.w = window
         self.jobs = queue.Queue()
         self.busy = False
@@ -124,7 +125,7 @@ class Manager:
         self.next_refresh = 0
         self.last_alert = None
         w = window
-        w.title(TITLE + "    •    0.1.0 Beta 8")
+        w.title(TITLE + "    •    0.1.0 Beta 9")
         w.geometry("1020x650")
         w.minsize(850, 550)
         w.option_add("*Font", "{Segoe UI} 10")
@@ -140,7 +141,7 @@ class Manager:
             top, text="Dockwatch", font=("Segoe UI", 20, "bold"), fg="white", bg=NAVY
         ).pack(side="left")
         tk.Label(
-            top, text="  /  TLC SAVE MANAGER     BETA 8", fg="#86e4cf", bg=NAVY
+            top, text="  /  TLC SAVE MANAGER     BETA 9", fg="#86e4cf", bg=NAVY
         ).pack(side="left")
         for name, fn in [
             ("Exit", self.quit),
@@ -227,14 +228,29 @@ class Manager:
         if not smoke:
             self.start_tray()
             if CONFIG.exists():
-                try:
-                    self.config = json.loads(CONFIG.read_text(encoding="utf8"))
-                    self.activate(self.config, strict=False)
-                except Exception as e:
-                    self.status(str(e), True)
+                self.load()
             else:
                 w.after(200, self.settings)
+            if hidden and self.pair:
+                w.after(30000, self.check_tray)
+            elif hidden:
+                # Setup or a settings problem needs the user. Never hide it.
+                self.show()
             w.after(150, self.tick)
+
+    def load(self):
+        try:
+            self.config = json.loads(CONFIG.read_text(encoding="utf8"))
+            self.activate(self.config, strict=False)
+        except Exception as e:
+            # A drive may still be starting up after sign-in. Try again shortly.
+            self.status(str(e) or type(e).__name__, True)
+            self.due = time.monotonic() + INTERVAL
+
+    def check_tray(self):
+        # Without a tray icon, a hidden window could not be reopened.
+        if not self.tray_ready.is_set() and self.w.state() == "withdrawn":
+            self.w.iconify()
 
     def enable(self, enabled):
         for b in self.controls:
@@ -313,6 +329,9 @@ class Manager:
     def show(self):
         self.w.deiconify()
         self.w.lift()
+        # A window that started hidden has no title bar to color until now.
+        self.w.update_idletasks()
+        appearance.title_bar(self.w, self.dark)
 
     def hide(self):
         if self.tray_ready.is_set():
@@ -410,6 +429,11 @@ class Manager:
             ttk.Radiobutton(
                 appearance_row, text=mode, variable=theme, value=mode, command=preview
             ).pack(side="left", padx=3)
+        starts = startup.enabled()
+        start = tk.BooleanVar(value=starts)
+        ttk.Checkbutton(
+            appearance_row, text="Start with Windows, in the tray", variable=start
+        ).pack(side="right")
 
         chosen = initial.get("slots")
         if not isinstance(chosen, list):
@@ -522,6 +546,11 @@ class Manager:
                 a.root.mkdir(parents=True, exist_ok=True)
                 atomic_json(CONFIG, cfg)
                 self.activate(cfg, strict=False)
+                if start.get() != starts:
+                    try:
+                        startup.set_enabled(start.get())
+                    except Problem as e:
+                        raise Problem(f"Your other settings were saved. {e}") from e
                 t.destroy()
             except Exception as e:
                 messagebox.showerror(TITLE, str(e), parent=t)
@@ -596,6 +625,13 @@ class Manager:
             and time.monotonic() >= self.due
         ):
             self.backup(auto=True)
+        elif (
+            not self.pair
+            and not getattr(self, "editing", False)
+            and time.monotonic() >= self.due
+            and CONFIG.exists()
+        ):
+            self.load()
         self.w.after(180, self.tick)
 
     def catalog(self):
@@ -1134,19 +1170,24 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--self-test"]:
         smoke_test()
     else:
+        hidden = startup.FLAG in sys.argv[1:]
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel.CreateMutexW.restype = ctypes.c_void_p
         lock = kernel.CreateMutexW(None, False, "Local\\DockwatchTLCManagerBeta")
         if not lock or ctypes.get_last_error() == 183:
-            messagebox.showinfo(
-                TITLE, "Check the system tray for the running copy of Dockwatch."
-            )
+            if not hidden:
+                messagebox.showinfo(
+                    TITLE, "Check the system tray for the running copy of Dockwatch."
+                )
         else:
+            startup.refresh()
             ctypes.windll.user32.SetProcessDPIAware()
             root = tk.Tk()
+            if hidden:
+                root.withdraw()
             from PIL import ImageTk
 
             icon = ImageTk.PhotoImage(logo())
             root.iconphoto(True, icon)
-            app = Manager(root)
+            app = Manager(root, hidden=hidden)
             root.mainloop()
